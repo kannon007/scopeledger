@@ -87,8 +87,15 @@ const ProjectPage = () => {
   // Workflow Gate Guide Modal
   const [gateModalOpen, setGateModalOpen] = useState(false);
 
-  // Edit Clause Modal
+  // Edit / Add Clause Modal
+  const [clauseModalMode, setClauseModalMode] = useState(''); // 'add' | 'edit' | ''
   const [editingClause, setEditingClause] = useState(null);
+  const [editCode, setEditCode] = useState('');
+  const [editType, setEditType] = useState('QUOTA');
+  const [editTitle, setEditTitle] = useState('');
+  const [editExcerpt, setEditExcerpt] = useState('');
+  const [editUnitType, setEditUnitType] = useState('COUNT');
+  const [editKeywords, setEditKeywords] = useState('');
   const [editLimit, setEditLimit] = useState('2');
   const [editRateUsd, setEditRateUsd] = useState('180');
   const [editRole, setEditRole] = useState('Senior Engineer');
@@ -159,8 +166,30 @@ const ProjectPage = () => {
     }
   };
 
+  const openAddClause = () => {
+    setClauseModalMode('add');
+    setEditingClause(null);
+    setEditCode('');
+    setEditType('QUOTA');
+    setEditTitle('');
+    setEditExcerpt('');
+    setEditUnitType('COUNT');
+    setEditKeywords('');
+    setEditLimit('2');
+    setEditRateUsd('180');
+    setEditRole('Senior Engineer');
+    setEditBaselineHours('16');
+  };
+
   const openEditClause = (clause) => {
+    setClauseModalMode('edit');
     setEditingClause(clause);
+    setEditCode(clause.clause_code || '');
+    setEditType(clause.clause_type || 'QUOTA');
+    setEditTitle(clause.title || '');
+    setEditExcerpt(clause.excerpt || '');
+    setEditUnitType(clause.unit_type || 'COUNT');
+    setEditKeywords(clause.keywords || '');
     setEditLimit(String(clause.quota_limit || 0));
     setEditRateUsd(String(Math.round((clause.rate_cents || 16000) / 100)));
     setEditRole(clause.role_name || 'Senior Engineer');
@@ -168,22 +197,89 @@ const ProjectPage = () => {
   };
 
   const handleSaveClause = async () => {
-    if (!editingClause) return;
     setBusyAction('editClause');
     setError(null);
     try {
-      await invoke('updateClause', {
-        clauseId: editingClause.id,
-        quotaLimit: Number(editLimit),
-        rateUsd: Number(editRateUsd),
-        roleName: editRole,
-        baselineHours: Number(editBaselineHours)
-      });
+      if (clauseModalMode === 'add') {
+        await invoke('addClause', {
+          clauseCode: editCode,
+          clauseType: editType,
+          title: editTitle,
+          excerpt: editExcerpt,
+          unitType: editUnitType,
+          keywords: editKeywords,
+          quotaLimit: Number(editLimit),
+          rateUsd: Number(editRateUsd),
+          roleName: editRole,
+          baselineHours: Number(editBaselineHours)
+        });
+        setClauseModalMode('');
+        setBanner({
+          appearance: 'confirmation',
+          title: 'Added SOW Clause',
+          body: `Saved "${editTitle}" to Forge SQL.`
+        });
+      } else if (editingClause) {
+        await invoke('updateClause', {
+          clauseId: editingClause.id,
+          clauseType: editType,
+          title: editTitle,
+          excerpt: editExcerpt,
+          unitType: editUnitType,
+          keywords: editKeywords,
+          quotaLimit: Number(editLimit),
+          rateUsd: Number(editRateUsd),
+          roleName: editRole,
+          baselineHours: Number(editBaselineHours)
+        });
+        setClauseModalMode('');
+        setEditingClause(null);
+        setBanner({
+          appearance: 'confirmation',
+          title: `Updated Clause ${editingClause.clause_code}`,
+          body: 'Saved clause terms, keywords, quota limit, and rate card values to Forge SQL.'
+        });
+      }
+      await loadDashboard();
+    } catch (err) {
+      setError(err?.message || String(err));
+    } finally {
+      setBusyAction('');
+    }
+  };
+
+  const handleDeleteClause = async () => {
+    if (!editingClause) return;
+    setBusyAction('deleteClause');
+    setError(null);
+    try {
+      const code = editingClause.clause_code;
+      await invoke('deleteClause', { clauseId: editingClause.id });
+      setClauseModalMode('');
       setEditingClause(null);
       setBanner({
         appearance: 'confirmation',
-        title: `Updated Clause ${editingClause.clause_code}`,
-        body: 'Saved new quota limit and rate card values to Forge SQL.'
+        title: `Deleted Clause ${code}`,
+        body: 'Removed clause from the project SOW ledger.'
+      });
+      await loadDashboard();
+    } catch (err) {
+      setError(err?.message || String(err));
+    } finally {
+      setBusyAction('');
+    }
+  };
+
+  const handleReauditOpenIssues = async () => {
+    setBusyAction('reaudit');
+    setBanner(null);
+    setError(null);
+    try {
+      const res = await invoke('reauditProjectIssues');
+      setBanner({
+        appearance: 'confirmation',
+        title: `Re-Audited ${res.reauditedCount} Open Issue(s)`,
+        body: `Checked ${res.totalChecked} open issues (${res.skippedApprovedCount} approved/waived preserved, ${res.blockedCount} currently blocked).`
       });
       await loadDashboard();
     } catch (err) {
@@ -228,10 +324,20 @@ const ProjectPage = () => {
   const changeOrders = data?.changeOrders || [];
   const drift = data?.drift || {};
   const gate = data?.workflowGate || {};
+  const isProjectAdmin = data?.permissions?.isProjectAdmin !== false;
   const pageOptions = (data?.confluencePages || []).map((p) => ({
     label: `${p.title} (v${p.version})`,
     value: p.id
   }));
+  const clauseTypeOptions = [
+    { label: 'QUOTA (Allowance / Retainer)', value: 'QUOTA' },
+    { label: 'EXCLUSION (Out-of-Scope Red Line)', value: 'EXCLUSION' },
+    { label: 'INCLUSION (Core Scope)', value: 'INCLUSION' }
+  ];
+  const unitTypeOptions = [
+    { label: 'COUNT (Deliverables / Units)', value: 'COUNT' },
+    { label: 'HOURS (Retainer Hours Pool)', value: 'HOURS' }
+  ];
 
   const clauseHead = {
     cells: [
@@ -246,6 +352,7 @@ const ProjectPage = () => {
 
   const clauseRows = clauses.map((c) => {
     const isQuota = c.clause_type === 'QUOTA';
+    const isHours = String(c.unit_type || 'COUNT').toUpperCase() === 'HOURS';
     const ratio = isQuota && c.quota_limit > 0 ? Math.min(1, c.used_units / c.quota_limit) : 0;
     const isFull = isQuota && c.used_units >= c.quota_limit;
 
@@ -269,7 +376,7 @@ const ProjectPage = () => {
             <Stack space="space.050">
               <Inline space="space.100" alignBlock="center">
                 <Text weight="bold">
-                  {c.used_units} / {c.quota_limit}
+                  {c.used_units} / {c.quota_limit}{isHours ? ' hrs' : ''}
                 </Text>
                 {isFull ? <Lozenge appearance="removed">FULL</Lozenge> : null}
               </Inline>
@@ -295,7 +402,11 @@ const ProjectPage = () => {
         {
           key: 'actions',
           content: (
-            <Button appearance="subtle" onClick={() => openEditClause(c)}>
+            <Button
+              appearance="subtle"
+              isDisabled={!isProjectAdmin}
+              onClick={() => openEditClause(c)}
+            >
               Edit
             </Button>
           )
@@ -357,6 +468,7 @@ const ProjectPage = () => {
           co.order_type === 'PAID_CO' && co.status === 'DRAFT' ? (
             <LoadingButton
               appearance="primary"
+              isDisabled={!isProjectAdmin}
               isLoading={busyAction === `approve_${co.co_number}`}
               onClick={() => handleApproveCo(co.co_number)}
             >
@@ -408,11 +520,26 @@ const ProjectPage = () => {
               <Button appearance="subtle" onClick={() => setGateModalOpen(true)}>
                 Workflow Gate
               </Button>
-              <Button appearance="default" onClick={() => setLockModalOpen(true)}>
+              {contract ? (
+                <LoadingButton
+                  appearance="subtle"
+                  isDisabled={!isProjectAdmin}
+                  isLoading={busyAction === 'reaudit'}
+                  onClick={handleReauditOpenIssues}
+                >
+                  Re-Audit Open Issues
+                </LoadingButton>
+              ) : null}
+              <Button
+                appearance="default"
+                isDisabled={!isProjectAdmin}
+                onClick={() => setLockModalOpen(true)}
+              >
                 Extract &amp; Lock SOW
               </Button>
               <LoadingButton
                 appearance="primary"
+                isDisabled={!isProjectAdmin}
                 isLoading={busyAction === 'seed'}
                 onClick={handleSeedDemo}
               >
@@ -421,6 +548,16 @@ const ProjectPage = () => {
             </ButtonGroup>
           </Inline>
         </Box>
+
+        {/* RBAC Read-Only Banner for Non-Admins */}
+        {!isProjectAdmin ? (
+          <SectionMessage appearance="information" title="Read-Only Commercial Ledger">
+            <Text>
+              You are viewing ScopeLedger as a project contributor. A Jira Project Administrator is
+              required to modify SOW clauses, approve Change Orders, or bulk re-audit open issues.
+            </Text>
+          </SectionMessage>
+        ) : null}
 
         {/* Alerts */}
         {error ? (
@@ -523,11 +660,25 @@ const ProjectPage = () => {
 
             <TabPanel>
               <Box paddingBlockStart="space.200">
-                <DynamicTable
-                  head={clauseHead}
-                  rows={clauseRows}
-                  emptyView={<Text>No SOW clauses found.</Text>}
-                />
+                <Stack space="space.150">
+                  <Inline spread="space-between" alignBlock="center">
+                    <Text size="small">
+                      Clauses enforce deterministic COUNT deliverables, HOURS retainers, and Explicit Exclusions.
+                    </Text>
+                    <Button
+                      appearance="default"
+                      isDisabled={!isProjectAdmin}
+                      onClick={openAddClause}
+                    >
+                      + Add Clause
+                    </Button>
+                  </Inline>
+                  <DynamicTable
+                    head={clauseHead}
+                    rows={clauseRows}
+                    emptyView={<Text>No SOW clauses found.</Text>}
+                  />
+                </Stack>
               </Box>
             </TabPanel>
 
@@ -588,59 +739,144 @@ const ProjectPage = () => {
           ) : null}
         </ModalTransition>
 
-        {/* Edit Clause Modal */}
+        {/* Add / Edit Clause Modal */}
         <ModalTransition>
-          {editingClause ? (
-            <Modal onClose={() => setEditingClause(null)}>
+          {clauseModalMode ? (
+            <Modal
+              onClose={() => {
+                setClauseModalMode('');
+                setEditingClause(null);
+              }}
+            >
               <ModalHeader>
                 <ModalTitle>
-                  Edit Clause {editingClause.clause_code} — {editingClause.title}
+                  {clauseModalMode === 'add'
+                    ? 'Add SOW Clause to Ledger'
+                    : `Edit Clause ${editingClause?.clause_code} — ${editingClause?.title}`}
                 </ModalTitle>
               </ModalHeader>
               <ModalBody>
                 <Stack space="space.150">
-                  {editingClause.clause_type === 'QUOTA' ? (
+                  <Inline space="space.150">
                     <Stack space="space.050">
-                      <Label labelFor="edit-limit">Quota Limit</Label>
-                      <Textfield
-                        id="edit-limit"
-                        value={editLimit}
-                        onChange={(e) => setEditLimit(e.target.value)}
+                      <Label labelFor="edit-type">Clause Type</Label>
+                      <Select
+                        inputId="edit-type"
+                        options={clauseTypeOptions}
+                        value={clauseTypeOptions.find((o) => o.value === editType) || clauseTypeOptions[0]}
+                        onChange={(opt) => setEditType(opt?.value || 'QUOTA')}
                       />
                     </Stack>
+                    {clauseModalMode === 'add' ? (
+                      <Stack space="space.050">
+                        <Label labelFor="edit-code">Clause Code (optional)</Label>
+                        <Textfield
+                          id="edit-code"
+                          placeholder="Auto (e.g. Q-04, EX-04)"
+                          value={editCode}
+                          onChange={(e) => setEditCode(e.target.value)}
+                        />
+                      </Stack>
+                    ) : null}
+                  </Inline>
+                  <Stack space="space.050">
+                    <Label labelFor="edit-title">Deliverable / Clause Title</Label>
+                    <Textfield
+                      id="edit-title"
+                      value={editTitle}
+                      onChange={(e) => setEditTitle(e.target.value)}
+                    />
+                  </Stack>
+                  <Stack space="space.050">
+                    <Label labelFor="edit-excerpt">Verbatim SOW Excerpt</Label>
+                    <Textfield
+                      id="edit-excerpt"
+                      value={editExcerpt}
+                      onChange={(e) => setEditExcerpt(e.target.value)}
+                    />
+                  </Stack>
+                  <Stack space="space.050">
+                    <Label labelFor="edit-keywords">Matching Keywords (comma-separated, EN/ZH supported)</Label>
+                    <Textfield
+                      id="edit-keywords"
+                      placeholder="e.g. stripe,webhook,支付,接口"
+                      value={editKeywords}
+                      onChange={(e) => setEditKeywords(e.target.value)}
+                    />
+                  </Stack>
+                  {editType === 'QUOTA' ? (
+                    <Inline space="space.150">
+                      <Stack space="space.050">
+                        <Label labelFor="edit-unit-type">Quota Unit</Label>
+                        <Select
+                          inputId="edit-unit-type"
+                          options={unitTypeOptions}
+                          value={unitTypeOptions.find((o) => o.value === editUnitType) || unitTypeOptions[0]}
+                          onChange={(opt) => setEditUnitType(opt?.value || 'COUNT')}
+                        />
+                      </Stack>
+                      <Stack space="space.050">
+                        <Label labelFor="edit-limit">
+                          {editUnitType === 'HOURS' ? 'Quota Limit (Hours)' : 'Quota Limit (Count)'}
+                        </Label>
+                        <Textfield
+                          id="edit-limit"
+                          value={editLimit}
+                          onChange={(e) => setEditLimit(e.target.value)}
+                        />
+                      </Stack>
+                    </Inline>
                   ) : null}
-                  <Stack space="space.050">
-                    <Label labelFor="edit-role">Role Name</Label>
-                    <Textfield
-                      id="edit-role"
-                      value={editRole}
-                      onChange={(e) => setEditRole(e.target.value)}
-                    />
-                  </Stack>
-                  <Stack space="space.050">
-                    <Label labelFor="edit-rate">Hourly Rate (USD)</Label>
-                    <Textfield
-                      id="edit-rate"
-                      value={editRateUsd}
-                      onChange={(e) => setEditRateUsd(e.target.value)}
-                    />
-                  </Stack>
-                  <Stack space="space.050">
-                    <Label labelFor="edit-hours">Baseline Fallback Hours</Label>
-                    <Textfield
-                      id="edit-hours"
-                      value={editBaselineHours}
-                      onChange={(e) => setEditBaselineHours(e.target.value)}
-                    />
-                  </Stack>
+                  <Inline space="space.150">
+                    <Stack space="space.050">
+                      <Label labelFor="edit-role">Role Name</Label>
+                      <Textfield
+                        id="edit-role"
+                        value={editRole}
+                        onChange={(e) => setEditRole(e.target.value)}
+                      />
+                    </Stack>
+                    <Stack space="space.050">
+                      <Label labelFor="edit-rate">Hourly Rate (USD)</Label>
+                      <Textfield
+                        id="edit-rate"
+                        value={editRateUsd}
+                        onChange={(e) => setEditRateUsd(e.target.value)}
+                      />
+                    </Stack>
+                    <Stack space="space.050">
+                      <Label labelFor="edit-hours">Baseline Hours</Label>
+                      <Textfield
+                        id="edit-hours"
+                        value={editBaselineHours}
+                        onChange={(e) => setEditBaselineHours(e.target.value)}
+                      />
+                    </Stack>
+                  </Inline>
                 </Stack>
               </ModalBody>
               <ModalFooter>
-                <Button appearance="subtle" onClick={() => setEditingClause(null)}>
+                {clauseModalMode === 'edit' && editingClause ? (
+                  <LoadingButton
+                    appearance="danger"
+                    isLoading={busyAction === 'deleteClause'}
+                    onClick={handleDeleteClause}
+                  >
+                    Delete Clause
+                  </LoadingButton>
+                ) : null}
+                <Button
+                  appearance="subtle"
+                  onClick={() => {
+                    setClauseModalMode('');
+                    setEditingClause(null);
+                  }}
+                >
                   Cancel
                 </Button>
                 <LoadingButton
                   appearance="primary"
+                  isDisabled={!editTitle.trim()}
                   isLoading={busyAction === 'editClause'}
                   onClick={handleSaveClause}
                 >

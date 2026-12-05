@@ -1,4 +1,5 @@
 import sql, { migrationRunner } from '@forge/sql';
+import { formatNextCoNumber, normalizeTokens } from '../utils/textUtils';
 
 const MIGRATIONS = [
   {
@@ -258,22 +259,152 @@ export async function upsertClausesMerge(projectKey, clauses) {
   return getClausesWithUsage(projectKey);
 }
 
-export async function updateClauseConfig(projectKey, clauseId, { quotaLimit, rateCents, roleName, baselineHours }) {
+export async function updateClauseConfig(
+  projectKey,
+  clauseId,
+  {
+    title,
+    excerpt,
+    clauseType,
+    category,
+    keywords,
+    quotaLimit,
+    unitType,
+    rateCents,
+    roleName,
+    baselineHours
+  } = {}
+) {
   await ensureSchema();
+  const currentRes = await sql
+    .prepare('SELECT * FROM sow_clauses WHERE id = ? AND UPPER(project_key) = UPPER(?) LIMIT 1')
+    .bindParams(clauseId, projectKey)
+    .execute();
+  const prev = currentRes?.rows?.[0];
+  if (!prev) {
+    throw new Error(`Clause ${clauseId} not found for project ${projectKey}.`);
+  }
+
+  const nextTitle = title !== undefined && String(title).trim() ? String(title).trim() : prev.title;
+  const nextExcerpt = excerpt !== undefined ? String(excerpt).trim() : prev.excerpt;
+  const nextType = ['QUOTA', 'EXCLUSION', 'INCLUSION', 'CO_AMENDMENT'].includes(String(clauseType || '').toUpperCase())
+    ? String(clauseType).toUpperCase()
+    : prev.clause_type;
+  const nextCategory = category !== undefined && String(category).trim() ? String(category).trim().toLowerCase() : prev.category;
+  const nextKeywords = keywords !== undefined ? String(keywords).trim() : prev.keywords;
+  const nextQuotaLimit = quotaLimit !== undefined ? Math.max(0, Math.round(Number(quotaLimit || 0))) : Number(prev.quota_limit || 0);
+  const nextUnitType = String(unitType || prev.unit_type || 'COUNT').toUpperCase() === 'HOURS' ? 'HOURS' : 'COUNT';
+  const nextRoleName = roleName !== undefined && String(roleName).trim() ? String(roleName).trim() : prev.role_name;
+  const nextRateCents = rateCents !== undefined ? Math.max(100, Math.round(Number(rateCents || 16000))) : Number(prev.rate_cents || 16000);
+  const nextBaselineHours = baselineHours !== undefined ? Math.max(1, Math.round(Number(baselineHours || 16))) : Number(prev.baseline_hours || 16);
+
   await sql
     .prepare(`
       UPDATE sow_clauses
-      SET quota_limit = ?, rate_cents = ?, role_name = ?, baseline_hours = ?
+      SET title = ?, excerpt = ?, clause_type = ?, category = ?, keywords = ?,
+          quota_limit = ?, unit_type = ?, rate_cents = ?, role_name = ?, baseline_hours = ?
       WHERE id = ? AND UPPER(project_key) = UPPER(?)
     `)
     .bindParams(
-      Number(quotaLimit),
-      Number(rateCents),
-      String(roleName || 'Senior Engineer'),
-      Number(baselineHours || 16),
+      nextTitle,
+      nextExcerpt,
+      nextType,
+      nextCategory,
+      nextKeywords,
+      nextQuotaLimit,
+      nextUnitType,
+      nextRateCents,
+      nextRoleName,
+      nextBaselineHours,
       clauseId,
       projectKey
     )
+    .execute();
+  return getClausesWithUsage(projectKey);
+}
+
+export async function createManualClause(projectKey, clause = {}) {
+  await ensureSchema();
+  const safeProject = String(projectKey || '').trim().toUpperCase();
+  const existing = await getClausesWithUsage(safeProject);
+  const clauseType = ['QUOTA', 'EXCLUSION', 'INCLUSION'].includes(String(clause.clauseType || '').toUpperCase())
+    ? String(clause.clauseType).toUpperCase()
+    : 'QUOTA';
+
+  let clauseCode = String(clause.clauseCode || '').trim().toUpperCase();
+  if (!clauseCode) {
+    const prefix = clauseType === 'QUOTA' ? 'Q' : clauseType === 'EXCLUSION' ? 'EX' : 'IN';
+    let maxIdx = 0;
+    const re = new RegExp(`^${prefix}-(\\d+)$`, 'i');
+    for (const c of existing) {
+      const m = String(c.clause_code || '').match(re);
+      if (m) maxIdx = Math.max(maxIdx, Number(m[1]));
+    }
+    clauseCode = `${prefix}-${String(maxIdx + 1).padStart(2, '0')}`;
+  }
+
+  const title = String(clause.title || '').trim();
+  if (!title) {
+    throw new Error('Clause title is required.');
+  }
+  const excerpt = String(clause.excerpt || title).trim();
+  const category = String(clause.category || 'general').trim().toLowerCase() || 'general';
+  const rawKeywords = String(clause.keywords || '').trim();
+  const keywords = rawKeywords || normalizeTokens(`${title} ${excerpt} ${category}`).join(',');
+  const unitType = String(clause.unitType || 'COUNT').toUpperCase() === 'HOURS' ? 'HOURS' : 'COUNT';
+  const quotaLimit = clauseType === 'QUOTA' ? Math.max(1, Math.round(Number(clause.quotaLimit || 1))) : 0;
+  const roleName = String(clause.roleName || 'Senior Engineer').trim() || 'Senior Engineer';
+  const rateCents = Math.max(100, Math.round(Number(clause.rateCents || 18000)));
+  const baselineHours = Math.max(1, Math.round(Number(clause.baselineHours || 16)));
+  const id = `${safeProject}_${clauseCode}`;
+
+  await sql
+    .prepare(`
+      INSERT INTO sow_clauses (
+        id, project_key, clause_code, clause_type, title, excerpt,
+        category, keywords, quota_limit, unit_type, role_name, rate_cents, baseline_hours
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON DUPLICATE KEY UPDATE
+        clause_type = VALUES(clause_type),
+        title = VALUES(title),
+        excerpt = VALUES(excerpt),
+        category = VALUES(category),
+        keywords = VALUES(keywords),
+        quota_limit = VALUES(quota_limit),
+        unit_type = VALUES(unit_type),
+        role_name = VALUES(role_name),
+        rate_cents = VALUES(rate_cents),
+        baseline_hours = VALUES(baseline_hours)
+    `)
+    .bindParams(
+      id,
+      safeProject,
+      clauseCode,
+      clauseType,
+      title,
+      excerpt,
+      category,
+      keywords,
+      quotaLimit,
+      unitType,
+      roleName,
+      rateCents,
+      baselineHours
+    )
+    .execute();
+
+  return getClausesWithUsage(safeProject);
+}
+
+export async function deleteClause(projectKey, clauseId) {
+  await ensureSchema();
+  await sql
+    .prepare('UPDATE issue_audits SET clause_id = NULL WHERE clause_id = ? AND UPPER(project_key) = UPPER(?)')
+    .bindParams(clauseId, projectKey)
+    .execute();
+  await sql
+    .prepare('DELETE FROM sow_clauses WHERE id = ? AND UPPER(project_key) = UPPER(?)')
+    .bindParams(clauseId, projectKey)
     .execute();
   return getClausesWithUsage(projectKey);
 }
@@ -402,7 +533,7 @@ export async function getProjectChangeOrders(projectKey) {
   }));
 }
 
-export async function getChangeOrderByNumber(coNumber) {
+export async function getChangeOrderByNumber(coNumber, projectKey = '') {
   await ensureSchema();
   const res = await sql
     .prepare('SELECT * FROM change_orders WHERE co_number = ? LIMIT 1')
@@ -410,6 +541,9 @@ export async function getChangeOrderByNumber(coNumber) {
     .execute();
   const row = res?.rows?.[0];
   if (!row) return null;
+  if (projectKey && String(row.project_key || '').toUpperCase() !== String(projectKey).toUpperCase()) {
+    return null;
+  }
   return {
     ...row,
     rate_cents: Number(row.rate_cents || 0),
@@ -441,14 +575,11 @@ export async function getActiveCoForIssue(issueKey) {
 export async function getNextCoNumber(projectKey, prefix = 'CO') {
   await ensureSchema();
   const rows = await getProjectChangeOrders(projectKey);
-  let maxNum = 0;
-  for (const r of rows) {
-    const m = String(r.co_number || '').match(new RegExp(`^${prefix}-(\\d+)$`, 'i'));
-    if (m) {
-      maxNum = Math.max(maxNum, Number(m[1]));
-    }
-  }
-  return `${prefix}-${String(maxNum + 1).padStart(2, '0')}`;
+  return formatNextCoNumber(
+    projectKey,
+    prefix,
+    rows.map((r) => r.co_number)
+  );
 }
 
 export async function upsertChangeOrder(co) {

@@ -4,7 +4,8 @@ import {
   safeJson,
   extractPlainTextFromAdf,
   normalizePlainText,
-  sha256Hex
+  sha256Hex,
+  postJiraAuditComment
 } from '../utils/atlassianApi';
 import {
   getContract,
@@ -71,6 +72,11 @@ export async function auditJiraIssue(
 
   const labels = fields.labels || [];
   const components = (fields.components || []).map((c) => c.name).filter(Boolean);
+  const timeSpentSecs = Number(fields.timetracking?.timeSpentSeconds || 0);
+  const origEstSecs = Number(fields.timetracking?.originalEstimateSeconds || 0);
+  const issueHours = Math.max(timeSpentSecs, origEstSecs) > 0
+    ? Math.ceil(Math.max(timeSpentSecs, origEstSecs) / 3600)
+    : 0;
 
   const result = evaluateScope({
     summary,
@@ -79,6 +85,7 @@ export async function auditJiraIssue(
     components,
     clausesWithUsage,
     requestedUnits,
+    requestedHours: issueHours,
     existingAudit
   });
 
@@ -198,4 +205,153 @@ export async function handleIssueLifecycleEvent(event) {
   }
 
   return { ok: true, issueKey };
+}
+
+export async function overrideIssueVerdict(
+  projectKey,
+  issueKey,
+  { clauseId = null, reason = '', actorAccountId = '' } = {}
+) {
+  const cleanReason = String(reason || '').trim();
+  if (cleanReason.length < 5) {
+    throw new Error('A commercial or delivery justification (at least 5 characters) is required for PM Override.');
+  }
+
+  const [issue, clauses] = await Promise.all([
+    fetchJiraIssue(issueKey, { preferUser: true }),
+    getClausesWithUsage(projectKey)
+  ]);
+
+  const fields = issue.fields || {};
+  const summary = String(fields.summary || '');
+  const plainDescription = normalizePlainText(extractPlainTextFromAdf(fields.description));
+  const contentHash = sha256Hex(`${summary}\n${plainDescription}`);
+  const auditedDescription = plainDescription.slice(0, 16000);
+
+  const chosenClause = clauseId ? clauses.find((c) => c.id === clauseId) || null : null;
+  const timeSpentSecs = Number(fields.timetracking?.timeSpentSeconds || 0);
+  const origEstSecs = Number(fields.timetracking?.originalEstimateSeconds || 0);
+  const issueHours = Math.max(timeSpentSecs, origEstSecs) > 0
+    ? Math.ceil(Math.max(timeSpentSecs, origEstSecs) / 3600)
+    : 1;
+
+  let allocatedUnits = 0;
+  if (chosenClause && chosenClause.clause_type === 'QUOTA') {
+    allocatedUnits = String(chosenClause.unit_type || 'COUNT').toUpperCase() === 'HOURS' ? issueHours : 1;
+  }
+
+  const verdictSummary = chosenClause
+    ? `PM Override applied — mapped to ${chosenClause.clause_code} (${chosenClause.title}) as IN_SCOPE. Reason: ${cleanReason}`
+    : `PM Override applied — manually approved as IN_SCOPE. Reason: ${cleanReason}`;
+
+  const savedAudit = await upsertIssueAudit({
+    issueKey,
+    projectKey,
+    clauseId: chosenClause?.id || null,
+    clauseCode: chosenClause?.clause_code || 'PM-OVERRIDE',
+    allocatedUnits,
+    verdictStatus: 'IN_SCOPE',
+    reasonCode: 'PM_OVERRIDE',
+    verdictSummary,
+    matchedExcerpt: chosenClause?.excerpt || 'Manually approved by Project Administrator via ScopeLedger PM Override.',
+    contentHash,
+    auditedSummary: summary,
+    auditedDescription,
+    estimatedHours: 0,
+    estimatedCents: 0,
+    auditedBy: actorAccountId
+  });
+
+  await syncIssueVerdictProperty(
+    issueKey,
+    {
+      status: 'IN_SCOPE',
+      reasonCode: 'PM_OVERRIDE',
+      clauseCode: chosenClause?.clause_code || 'PM-OVERRIDE',
+      contentHash,
+      auditedSummary: summary,
+      auditedDescription,
+      auditedAt: new Date().toISOString()
+    },
+    { preferUser: true }
+  );
+
+  await postJiraAuditComment(
+    issueKey,
+    'ScopeLedger — PM Override Applied (Gate Unlocked)',
+    [
+      `Verdict: IN_SCOPE (PM_OVERRIDE)`,
+      `Mapped Clause: ${chosenClause ? `${chosenClause.clause_code} — ${chosenClause.title}` : 'None (Manual Approval)'}`,
+      `Justification: ${cleanReason}`,
+      'Anti-tamper protection remains active: editing the summary or description will automatically re-lock the gate.'
+    ],
+    { preferUser: true }
+  );
+
+  return savedAudit;
+}
+
+export async function reauditProjectIssues(projectKey, actorAccountId = '') {
+  const res = await requestJira(
+    route`/rest/api/3/search/jql`,
+    {
+      method: 'POST',
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        jql: `project = "${projectKey}" AND statusCategory != Done ORDER BY updated DESC`,
+        maxResults: 25,
+        fields: ['summary', 'description', 'labels', 'components', 'status', 'project', 'timetracking']
+      })
+    },
+    { preferUser: true }
+  );
+  if (!res.ok) {
+    const err = await safeJson(res);
+    throw new Error(`Failed querying open issues for ${projectKey} (${res.status}): ${JSON.stringify(err)}`);
+  }
+
+  const data = await safeJson(res);
+  const issues = data.issues || [];
+  let reauditedCount = 0;
+  let skippedApprovedCount = 0;
+  let blockedCount = 0;
+
+  for (const issue of issues) {
+    const issueKey = issue.key;
+    const existing = await getIssueAudit(issueKey);
+    const summary = String(issue?.fields?.summary || '');
+    const plainDescription = normalizePlainText(extractPlainTextFromAdf(issue?.fields?.description));
+    const currentHash = sha256Hex(`${summary}\n${plainDescription}`);
+
+    const preserveApproved =
+      existing &&
+      existing.content_hash === currentHash &&
+      (['CO_APPROVED', 'WAIVED'].includes(existing.verdict_status) ||
+        existing.reason_code === 'PM_OVERRIDE');
+
+    if (preserveApproved) {
+      skippedApprovedCount += 1;
+      continue;
+    }
+
+    const audited = await auditJiraIssue(projectKey, issueKey, {
+      preferUser: true,
+      actorAccountId,
+      issueData: issue
+    });
+    reauditedCount += 1;
+    if (!['IN_SCOPE', 'CO_APPROVED', 'WAIVED'].includes(audited?.audit?.verdict_status)) {
+      blockedCount += 1;
+    }
+  }
+
+  return {
+    totalChecked: issues.length,
+    reauditedCount,
+    skippedApprovedCount,
+    blockedCount
+  };
 }

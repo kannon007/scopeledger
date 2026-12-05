@@ -1,4 +1,4 @@
-export function detectAttachedWorkflowValidator(data, projectKey = '') {
+export function detectAttachedWorkflowValidator(data, projectKey = '', projectWorkflowNames = []) {
   const workflows = Array.isArray(data?.values)
     ? data.values
     : Array.isArray(data?.workflows)
@@ -7,6 +7,11 @@ export function detectAttachedWorkflowValidator(data, projectKey = '') {
 
   const matchedWorkflowNames = [];
   const projectKeyUpper = String(projectKey || '').trim().toUpperCase();
+  const schemeWorkflowSet = new Set(
+    (projectWorkflowNames || [])
+      .map((n) => String(n || '').trim().toLowerCase())
+      .filter(Boolean)
+  );
 
   for (const item of workflows) {
     // Shape A: Jira Cloud REST v3 workflow rule config -> { workflowId: { name }, validators: [{ key, configuration }] }
@@ -34,14 +39,25 @@ export function detectAttachedWorkflowValidator(data, projectKey = '') {
     }
   }
 
-  const projectMatched = projectKeyUpper
-    ? matchedWorkflowNames.filter((n) => n.toUpperCase().includes(projectKeyUpper))
-    : [];
+  let projectScopedMatches = matchedWorkflowNames;
+  if (schemeWorkflowSet.size > 0) {
+    projectScopedMatches = matchedWorkflowNames.filter(
+      (n) =>
+        schemeWorkflowSet.has(n.trim().toLowerCase()) ||
+        (projectKeyUpper && n.toUpperCase().includes(projectKeyUpper))
+    );
+  } else if (projectKeyUpper) {
+    projectScopedMatches = matchedWorkflowNames.filter((n) =>
+      n.toUpperCase().includes(projectKeyUpper)
+    );
+  }
 
   return {
-    attached: matchedWorkflowNames.length > 0,
-    workflowCount: matchedWorkflowNames.length,
-    projectSpecificMatch: projectMatched.length > 0,
-    matchedWorkflowNames
+    attached: projectScopedMatches.length > 0,
+    siteWideAttached: matchedWorkflowNames.length > 0,
+    workflowCount: projectScopedMatches.length,
+    projectSpecificMatch: projectScopedMatches.length > 0,
+    matchedWorkflowNames: projectScopedMatches,
+    allSiteMatchedWorkflows: matchedWorkflowNames
   };
 }

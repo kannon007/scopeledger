@@ -96,6 +96,11 @@ const IssuePanel = () => {
   const [waiverOpen, setWaiverOpen] = useState(false);
   const [waiverReason, setWaiverReason] = useState('');
 
+  // PM Override Modal
+  const [overrideOpen, setOverrideOpen] = useState(false);
+  const [overrideClauseId, setOverrideClauseId] = useState('');
+  const [overrideReason, setOverrideReason] = useState('');
+
   const loadPanel = useCallback(async () => {
     try {
       setError(null);
@@ -213,6 +218,27 @@ const IssuePanel = () => {
     }
   };
 
+  const handleSubmitOverride = async () => {
+    setBusy('override');
+    setError(null);
+    setNotice(null);
+    try {
+      await invoke('overrideIssueVerdict', {
+        clauseId: overrideClauseId || null,
+        reason: overrideReason
+      });
+      setOverrideOpen(false);
+      setOverrideClauseId('');
+      setOverrideReason('');
+      setNotice('PM Override recorded as IN_SCOPE and audited in Jira comments. Gate unlocked!');
+      await loadPanel();
+    } catch (err) {
+      setError(err?.message || String(err));
+    } finally {
+      setBusy('');
+    }
+  };
+
   if (loading) {
     return (
       <Box padding="space.150">
@@ -229,9 +255,19 @@ const IssuePanel = () => {
   const matchedClause = data?.matchedClause;
   const activeCo = data?.activeCo;
   const estimate = data?.estimate;
+  const isProjectAdmin = data?.permissions?.isProjectAdmin !== false;
   const status = audit?.verdict_status || 'UNAUDITED';
   const isAllowed = ALLOWED_STATUSES.has(status);
   const isBlocked = Boolean(contract) && !isAllowed;
+  const overrideClauseOptions = [
+    { label: 'No specific clause (Manual IN_SCOPE approval)', value: '' },
+    ...(data?.clauses || [])
+      .filter((c) => c.clause_type !== 'EXCLUSION')
+      .map((c) => ({
+        label: `${c.clause_code} — ${c.title} (${c.clause_type})`,
+        value: c.id
+      }))
+  ];
 
   return (
     <Box padding="space.100">
@@ -295,7 +331,8 @@ const IssuePanel = () => {
                 {matchedClause && matchedClause.clause_type === 'QUOTA' ? (
                   <Stack space="space.050">
                     <Text size="small" weight="semibold">
-                      Quota Consumption: {matchedClause.used_units} / {matchedClause.quota_limit} used
+                      Quota Consumption: {matchedClause.used_units} / {matchedClause.quota_limit}
+                      {String(matchedClause.unit_type || 'COUNT').toUpperCase() === 'HOURS' ? ' hrs' : ''} used
                     </Text>
                     <ProgressBar
                       appearance={
@@ -333,15 +370,21 @@ const IssuePanel = () => {
                     <Text>Justification: {activeCo.waiver_reason}</Text>
                   ) : null}
                   {activeCo.order_type === 'PAID_CO' && activeCo.status === 'DRAFT' ? (
-                    <Inline>
-                      <LoadingButton
-                        appearance="primary"
-                        isLoading={busy === 'approveCo'}
-                        onClick={handleApproveCo}
-                      >
-                        Mark Client Approved &amp; Unlock
-                      </LoadingButton>
-                    </Inline>
+                    <Stack space="space.050">
+                      <Inline>
+                        <LoadingButton
+                          appearance="primary"
+                          isDisabled={!isProjectAdmin}
+                          isLoading={busy === 'approveCo'}
+                          onClick={handleApproveCo}
+                        >
+                          Mark Client Approved &amp; Unlock
+                        </LoadingButton>
+                      </Inline>
+                      {!isProjectAdmin ? (
+                        <Text size="small">Project Admin role required to approve &amp; unlock.</Text>
+                      ) : null}
+                    </Stack>
                   ) : null}
                 </Stack>
               </SectionMessage>
@@ -409,10 +452,26 @@ const IssuePanel = () => {
                         ? `Update ${activeCo.co_number}`
                         : 'Generate Change Order'}
                     </LoadingButton>
-                    <Button appearance="default" onClick={() => setWaiverOpen(true)}>
+                    <Button
+                      appearance="default"
+                      isDisabled={!isProjectAdmin}
+                      onClick={() => setWaiverOpen(true)}
+                    >
                       Goodwill Waiver
                     </Button>
+                    <Button
+                      appearance="subtle"
+                      isDisabled={!isProjectAdmin}
+                      onClick={() => setOverrideOpen(true)}
+                    >
+                      PM Override
+                    </Button>
                   </ButtonGroup>
+                  {!isProjectAdmin ? (
+                    <Text size="small">
+                      You can draft a Change Order quote for review. A Project Administrator is required to approve, waive, or override the gate.
+                    </Text>
+                  ) : null}
                 </Stack>
               </Box>
             ) : null}
@@ -452,6 +511,55 @@ const IssuePanel = () => {
                   onClick={handleSubmitWaiver}
                 >
                   Approve Goodwill Waiver
+                </LoadingButton>
+              </ModalFooter>
+            </Modal>
+          ) : null}
+        </ModalTransition>
+
+        {/* PM Override Modal */}
+        <ModalTransition>
+          {overrideOpen ? (
+            <Modal onClose={() => setOverrideOpen(false)}>
+              <ModalHeader>
+                <ModalTitle>PM Override — Resolve False Positive</ModalTitle>
+              </ModalHeader>
+              <ModalBody>
+                <Stack space="space.150">
+                  <Text>
+                    Use PM Override when an issue is genuinely covered by the signed SOW (no Change Order or Goodwill Waiver required). Anti-tamper re-lock remains active if the issue is edited later.
+                  </Text>
+                  <Stack space="space.050">
+                    <Label labelFor="override-clause">Map to SOW Clause (optional)</Label>
+                    <Select
+                      inputId="override-clause"
+                      options={overrideClauseOptions}
+                      value={overrideClauseOptions.find((o) => o.value === overrideClauseId) || overrideClauseOptions[0]}
+                      onChange={(opt) => setOverrideClauseId(opt?.value || '')}
+                    />
+                  </Stack>
+                  <Stack space="space.050">
+                    <Label labelFor="override-reason">Override Justification (required)</Label>
+                    <TextArea
+                      id="override-reason"
+                      placeholder="e.g., Covered under IN-01 core portal scope; mention of SSO was informational only."
+                      value={overrideReason}
+                      onChange={(e) => setOverrideReason(e.target.value)}
+                    />
+                  </Stack>
+                </Stack>
+              </ModalBody>
+              <ModalFooter>
+                <Button appearance="subtle" onClick={() => setOverrideOpen(false)}>
+                  Cancel
+                </Button>
+                <LoadingButton
+                  appearance="primary"
+                  isLoading={busy === 'override'}
+                  isDisabled={overrideReason.trim().length < 5}
+                  onClick={handleSubmitOverride}
+                >
+                  Apply PM Override &amp; Unlock
                 </LoadingButton>
               </ModalFooter>
             </Modal>

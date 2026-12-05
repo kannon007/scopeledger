@@ -7,6 +7,8 @@ import {
   getClausesWithUsage,
   upsertClausesMerge,
   updateClauseConfig,
+  createManualClause,
+  deleteClause,
   getIssueAudit,
   getProjectChangeOrders,
   getActiveCoForIssue,
@@ -16,10 +18,17 @@ import {
   requestConfluence,
   route,
   safeJson,
-  buildConfluenceUrl
+  buildConfluenceUrl,
+  checkUserProjectAdmin,
+  assertProjectAdmin
 } from './utils/atlassianApi';
 import { parseSowHtml } from './services/sowParser';
-import { auditJiraIssue, handleIssueLifecycleEvent } from './services/scopeAuditor';
+import {
+  auditJiraIssue,
+  handleIssueLifecycleEvent,
+  overrideIssueVerdict,
+  reauditProjectIssues
+} from './services/scopeAuditor';
 import {
   estimateChangeOrder,
   generateChangeOrder,
@@ -29,8 +38,11 @@ import {
 import { checkWorkflowGateStatus, attemptAutoAttachValidator } from './services/workflowGate';
 import { seedAgencyDemo } from './services/demoSeeder';
 import {
+  getProjectLedgerSummaryAction as runGetProjectLedgerSummary,
   checkSowBoundaryAction as runCheckSowBoundary,
-  estimateChangeOrderAction as runEstimateChangeOrder
+  estimateChangeOrderAction as runEstimateChangeOrder,
+  draftChangeOrderAction as runDraftChangeOrder,
+  lockSowClausesAction as runLockSowClauses
 } from './rovo/actions';
 
 const resolver = new Resolver();
@@ -104,14 +116,15 @@ resolver.define('getProjectDashboard', async (req) => {
   const projectKey = resolveProjectKey(req);
   await ensureSchema();
 
-  const [contract, clauses, changeOrders, metrics, workflowGate, confluencePages] =
+  const [contract, clauses, changeOrders, metrics, workflowGate, confluencePages, adminPerm] =
     await Promise.all([
       getContract(projectKey),
       getClausesWithUsage(projectKey),
       getProjectChangeOrders(projectKey),
       getDashboardMetrics(projectKey),
       checkWorkflowGateStatus(projectKey),
-      listRecentConfluencePages()
+      listRecentConfluencePages(),
+      checkUserProjectAdmin(projectKey)
     ]);
 
   const drift = await checkSowDrift(contract);
@@ -124,19 +137,24 @@ resolver.define('getProjectDashboard', async (req) => {
     changeOrders,
     metrics,
     workflowGate,
-    confluencePages
+    confluencePages,
+    permissions: {
+      isProjectAdmin: adminPerm.isAdmin
+    }
   };
 });
 
 resolver.define('seedAgencyDemo', async (req) => {
   const projectKey = resolveProjectKey(req);
   const actorAccountId = resolveAccountId(req);
+  await assertProjectAdmin(projectKey, 'seed the Agency Demo sandbox');
   return seedAgencyDemo(projectKey, actorAccountId);
 });
 
 resolver.define('extractAndLockSow', async (req) => {
   const projectKey = resolveProjectKey(req);
   const actorAccountId = resolveAccountId(req);
+  await assertProjectAdmin(projectKey, 'extract and lock the SOW baseline');
   const pageId = String(req?.payload?.pageId || '').trim();
   if (!pageId) {
     throw new Error('Please select a Confluence SOW page first.');
@@ -184,19 +202,74 @@ resolver.define('extractAndLockSow', async (req) => {
   };
 });
 
-resolver.define('updateClause', async (req) => {
+resolver.define('addClause', async (req) => {
   const projectKey = resolveProjectKey(req);
-  const { clauseId, quotaLimit, rateUsd, roleName, baselineHours } = req.payload || {};
-  if (!clauseId) throw new Error('Missing clauseId');
-
-  const rateCents = Math.max(100, Math.round(Number(rateUsd || 160) * 100));
-  const clauses = await updateClauseConfig(projectKey, clauseId, {
-    quotaLimit: Math.max(0, Math.round(Number(quotaLimit || 0))),
+  await assertProjectAdmin(projectKey, 'add a SOW clause');
+  const p = req.payload || {};
+  const rateCents = Math.max(100, Math.round(Number(p.rateUsd || 180) * 100));
+  const clauses = await createManualClause(projectKey, {
+    clauseCode: p.clauseCode,
+    clauseType: p.clauseType,
+    title: p.title,
+    excerpt: p.excerpt,
+    category: p.category,
+    keywords: p.keywords,
+    quotaLimit: p.quotaLimit,
+    unitType: p.unitType,
+    roleName: p.roleName,
     rateCents,
-    roleName: roleName || 'Senior Engineer',
-    baselineHours: Math.max(1, Math.round(Number(baselineHours || 16)))
+    baselineHours: p.baselineHours
   });
   return { ok: true, clauses };
+});
+
+resolver.define('updateClause', async (req) => {
+  const projectKey = resolveProjectKey(req);
+  await assertProjectAdmin(projectKey, 'edit a SOW clause');
+  const {
+    clauseId,
+    title,
+    excerpt,
+    clauseType,
+    category,
+    keywords,
+    quotaLimit,
+    unitType,
+    rateUsd,
+    roleName,
+    baselineHours
+  } = req.payload || {};
+  if (!clauseId) throw new Error('Missing clauseId');
+
+  const rateCents = rateUsd !== undefined ? Math.max(100, Math.round(Number(rateUsd || 160) * 100)) : undefined;
+  const clauses = await updateClauseConfig(projectKey, clauseId, {
+    title,
+    excerpt,
+    clauseType,
+    category,
+    keywords,
+    quotaLimit,
+    unitType,
+    rateCents,
+    roleName,
+    baselineHours
+  });
+  return { ok: true, clauses };
+});
+
+resolver.define('deleteClause', async (req) => {
+  const projectKey = resolveProjectKey(req);
+  await assertProjectAdmin(projectKey, 'delete a SOW clause');
+  const { clauseId } = req.payload || {};
+  if (!clauseId) throw new Error('Missing clauseId');
+  const clauses = await deleteClause(projectKey, clauseId);
+  return { ok: true, clauses };
+});
+
+resolver.define('reauditProjectIssues', async (req) => {
+  const projectKey = resolveProjectKey(req);
+  await assertProjectAdmin(projectKey, 'bulk re-audit open project issues');
+  return reauditProjectIssues(projectKey, resolveAccountId(req));
 });
 
 resolver.define('checkWorkflowGate', async (req) => {
@@ -210,11 +283,12 @@ resolver.define('getIssuePanelData', async (req) => {
   const projectKey = resolveProjectKey(req);
   await ensureSchema();
 
-  const [contract, clauses, existingAudit, activeCo] = await Promise.all([
+  const [contract, clauses, existingAudit, activeCo, adminPerm] = await Promise.all([
     getContract(projectKey),
     getClausesWithUsage(projectKey),
     getIssueAudit(issueKey),
-    getActiveCoForIssue(issueKey)
+    getActiveCoForIssue(issueKey),
+    checkUserProjectAdmin(projectKey)
   ]);
 
   let audit = existingAudit;
@@ -269,9 +343,19 @@ resolver.define('getIssuePanelData', async (req) => {
     contract,
     audit,
     matchedClause,
+    clauses: clauses.map((c) => ({
+      id: c.id,
+      clause_code: c.clause_code,
+      clause_type: c.clause_type,
+      title: c.title,
+      unit_type: c.unit_type || 'COUNT'
+    })),
     activeCo,
     estimate,
-    roleOptions: Array.from(roleMap.values())
+    roleOptions: Array.from(roleMap.values()),
+    permissions: {
+      isProjectAdmin: adminPerm.isAdmin
+    }
   };
 });
 
@@ -306,6 +390,7 @@ resolver.define('generateChangeOrder', async (req) => {
 
 resolver.define('approveChangeOrder', async (req) => {
   const projectKey = resolveProjectKey(req);
+  await assertProjectAdmin(projectKey, 'approve a Change Order and unlock the Jira gate');
   const { coNumber } = req.payload || {};
   if (!coNumber) throw new Error('Missing coNumber');
   return approveChangeOrder(projectKey, coNumber, resolveAccountId(req));
@@ -315,6 +400,7 @@ resolver.define('applyGoodwillWaiver', async (req) => {
   const ext = req.context?.extension || {};
   const issueKey = req?.payload?.issueKey || ext.issue?.key;
   const projectKey = resolveProjectKey(req);
+  await assertProjectAdmin(projectKey, 'issue a Goodwill Waiver and unlock the Jira gate');
   const { waiverReason, roleName, rateCents, estimatedHours, riskBufferPct } = req.payload || {};
 
   return applyGoodwillWaiver(projectKey, issueKey, {
@@ -323,6 +409,20 @@ resolver.define('applyGoodwillWaiver', async (req) => {
     rateCents,
     estimatedHours,
     riskBufferPct,
+    actorAccountId: resolveAccountId(req)
+  });
+});
+
+resolver.define('overrideIssueVerdict', async (req) => {
+  const ext = req.context?.extension || {};
+  const issueKey = req?.payload?.issueKey || ext.issue?.key;
+  const projectKey = resolveProjectKey(req);
+  await assertProjectAdmin(projectKey, 'apply a PM Override and unlock the Jira gate');
+  const { clauseId, reason } = req.payload || {};
+
+  return overrideIssueVerdict(projectKey, issueKey, {
+    clauseId: clauseId || null,
+    reason,
     actorAccountId: resolveAccountId(req)
   });
 });
@@ -344,5 +444,8 @@ export const issueTriggerHandler = async (event) => {
   }
 };
 
+export const getProjectLedgerSummaryAction = runGetProjectLedgerSummary;
 export const checkSowBoundaryAction = runCheckSowBoundary;
 export const estimateChangeOrderAction = runEstimateChangeOrder;
+export const draftChangeOrderAction = runDraftChangeOrder;
+export const lockSowClausesAction = runLockSowClauses;

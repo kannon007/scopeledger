@@ -1,4 +1,4 @@
-import { stripHtml, escapeHtml, normalizeTokens } from '../utils/textUtils.js';
+import { stripHtml, escapeHtml, normalizeTokens, parseWrittenNumber } from '../utils/textUtils.js';
 
 export const DEMO_SOW_TITLE = 'Acme FinTech Portal — Statement of Work (SOW v1.0)';
 
@@ -235,8 +235,15 @@ function parseHours(raw, fallback = 16) {
 }
 
 function parseQuotaInt(raw) {
-  const m = String(raw || '').match(/(\d+)/);
-  return m ? parseInt(m[1], 10) : 0;
+  return parseWrittenNumber(raw, 0);
+}
+
+function inferUnitType(text) {
+  const s = String(text || '');
+  if (/\b\d*\s*(?:hours?|hrs?|hr)\b/i.test(s) || /(?:小时|工时|人时)/.test(s)) {
+    return 'HOURS';
+  }
+  return 'COUNT';
 }
 
 function inferClauseType(code, text) {
@@ -246,10 +253,16 @@ function inferClauseType(code, text) {
   if (c.startsWith('IN-') || c.startsWith('INC')) return 'INCLUSION';
 
   const lower = String(text || '').toLowerCase();
-  if (/\b(exclud|out of scope|not included|prohibited|red line)\b/.test(lower)) {
+  if (
+    /\b(exclud\w*|out of scope|not included|prohibited|red line)\b/.test(lower) ||
+    /(不包含|除外|范围之外|排除|不涵盖|另行报价)/.test(text)
+  ) {
     return 'EXCLUSION';
   }
-  if (/\b(up to|max|maximum|limit|quota|allowance|rounds|integrations|dashboards)\b/.test(lower)) {
+  if (
+    /\b(up to|max|maximum|limit|quota|allowance|retainer|hours?|hrs?|rounds|integrations|dashboards)\b/.test(lower) ||
+    /(最多|不超过|上限|配额|额度|小时|工时)/.test(text)
+  ) {
     return 'QUOTA';
   }
   return 'INCLUSION';
@@ -277,92 +290,167 @@ export function parseSowHtml(xhtml, pageTitle = '') {
 
   const clauses = [];
   const seenCodes = new Set();
+  let autoQ = 1;
+  let autoEx = 1;
+  let autoIn = 1;
 
-  // 1. Parse HTML <table> rows first (highest fidelity)
-  const trRegex = /<tr[^>]*>([\s\S]*?)<\/tr>/gi;
-  let trMatch;
-  while ((trMatch = trRegex.exec(html)) !== null) {
-    const rowHtml = trMatch[1];
-    if (/<th\b/i.test(rowHtml)) continue;
-    const cells = [];
-    const tdRegex = /<td[^>]*>([\s\S]*?)<\/td>/gi;
-    let tdMatch;
-    while ((tdMatch = tdRegex.exec(rowHtml)) !== null) {
-      cells.push(stripHtml(tdMatch[1]));
+  const nextAutoCode = (type) => {
+    const prefix = type === 'QUOTA' ? 'Q' : type === 'EXCLUSION' ? 'EX' : 'IN';
+    let code = '';
+    do {
+      const idx = type === 'QUOTA' ? autoQ++ : type === 'EXCLUSION' ? autoEx++ : autoIn++;
+      code = `${prefix}-${String(idx).padStart(2, '0')}`;
+    } while (seenCodes.has(code));
+    return code;
+  };
+
+  // 1. Parse HTML <table> blocks (supports both explicit Clause ID tables and generic agency SOW tables)
+  const tableRegex = /<table[^>]*>([\s\S]*?)<\/table>/gi;
+  let tableMatch;
+  while ((tableMatch = tableRegex.exec(html)) !== null) {
+    const tableHtml = tableMatch[1];
+    const headers = [];
+    const thRegex = /<th[^>]*>([\s\S]*?)<\/th>/gi;
+    let thMatch;
+    while ((thMatch = thRegex.exec(tableHtml)) !== null) {
+      headers.push(stripHtml(thMatch[1]).toLowerCase());
     }
-    if (cells.length < 3) continue;
 
-    const rawCode = cells[0].trim();
-    const codeMatch = rawCode.match(/^([A-Z]{1,5}-\d{1,3})/i);
-    if (!codeMatch) continue;
+    const colIdx = {
+      code: headers.findIndex((h) => /(clause|code|id|编号)/.test(h)),
+      title: headers.findIndex((h) => /(deliverable|item|title|name|excluded|included|交付|名称|条目)/.test(h)),
+      excerpt: headers.findIndex((h) => /(terms|description|scope|detail|notes|说明|描述|条款)/.test(h)),
+      quota: headers.findIndex((h) => /(quota|limit|allowance|hours|qty|quantity|配额|上限|数量|工时)/.test(h)),
+      role: headers.findIndex((h) => /(role|resource|角色)/.test(h)),
+      rate: headers.findIndex((h) => /(rate|price|fee|单价|费率)/.test(h)),
+      baseline: headers.findIndex((h) => /(baseline|est|effort|基准)/.test(h)),
+      category: headers.findIndex((h) => /(category|type|domain|分类)/.test(h))
+    };
 
-    const clauseCode = codeMatch[1].toUpperCase();
-    if (seenCodes.has(clauseCode)) continue;
-    seenCodes.add(clauseCode);
+    const trRegex = /<tr[^>]*>([\s\S]*?)<\/tr>/gi;
+    let trMatch;
+    while ((trMatch = trRegex.exec(tableHtml)) !== null) {
+      const rowHtml = trMatch[1];
+      if (/<th\b/i.test(rowHtml)) continue;
+      const cells = [];
+      const tdRegex = /<td[^>]*>([\s\S]*?)<\/td>/gi;
+      let tdMatch;
+      while ((tdMatch = tdRegex.exec(rowHtml)) !== null) {
+        cells.push(stripHtml(tdMatch[1]));
+      }
+      if (cells.length < 2) continue;
 
-    const title = cells[1] || clauseCode;
-    const excerpt = cells[2] || title;
-    const clauseType = inferClauseType(clauseCode, `${title} ${excerpt} ${cells[3] || ''}`);
-    const quotaLimit = clauseType === 'QUOTA' ? Math.max(1, parseQuotaInt(cells[3])) : 0;
-    const roleName = (cells[4] || 'Senior Engineer').trim();
-    const rateCents = parseRateCents(cells[5] || '$160/hr');
-    const baselineHours = parseHours(cells[6] || '16h', 16);
-    const category = inferCategory(title, excerpt, cells[7] || '');
+      const rawFirst = cells[colIdx.code >= 0 ? colIdx.code : 0]?.trim() || '';
+      const explicitCodeMatch = rawFirst.match(/^([A-Z]{1,5}-\d{1,3})/i);
 
-    const knownKws = KNOWN_KEYWORDS_BY_CODE.get(clauseCode);
-    const derivedKeywords = knownKws
-      ? knownKws
-      : Array.from(new Set(normalizeTokens(`${title} ${excerpt} ${category}`))).join(',');
+      let clauseCode = '';
+      let title = '';
+      let excerpt = '';
+      let quotaCell = '';
+      let roleCell = '';
+      let rateCell = '';
+      let baselineCell = '';
+      let categoryCell = '';
 
-    clauses.push({
-      clauseCode,
-      clauseType,
-      title,
-      excerpt,
-      category,
-      keywords: derivedKeywords,
-      quotaLimit,
-      unitType: 'COUNT',
-      roleName,
-      rateCents,
-      baselineHours
-    });
+      if (explicitCodeMatch) {
+        clauseCode = explicitCodeMatch[1].toUpperCase();
+        title = cells[colIdx.title >= 0 ? colIdx.title : 1] || clauseCode;
+        excerpt = cells[colIdx.excerpt >= 0 ? colIdx.excerpt : 2] || title;
+        quotaCell = cells[colIdx.quota >= 0 ? colIdx.quota : 3] || '';
+        roleCell = cells[colIdx.role >= 0 ? colIdx.role : 4] || '';
+        rateCell = cells[colIdx.rate >= 0 ? colIdx.rate : 5] || '';
+        baselineCell = cells[colIdx.baseline >= 0 ? colIdx.baseline : 6] || '';
+        categoryCell = cells[colIdx.category >= 0 ? colIdx.category : 7] || '';
+      } else {
+        // Generic agency SOW table without explicit Clause ID column
+        title = cells[colIdx.title >= 0 ? colIdx.title : 0] || '';
+        if (!title || title.length < 3) continue;
+        excerpt = cells[colIdx.excerpt >= 0 ? colIdx.excerpt : 1] || title;
+        quotaCell = colIdx.quota >= 0 ? cells[colIdx.quota] || '' : cells[2] || '';
+        roleCell = colIdx.role >= 0 ? cells[colIdx.role] || '' : '';
+        rateCell = colIdx.rate >= 0 ? cells[colIdx.rate] || '' : cells.find((c) => /\$|\/hr|USD/i.test(c)) || '';
+        baselineCell = colIdx.baseline >= 0 ? cells[colIdx.baseline] || '' : '';
+        categoryCell = colIdx.category >= 0 ? cells[colIdx.category] || '' : '';
+      }
+
+      const combinedRow = `${title} ${excerpt} ${quotaCell}`;
+      const clauseType = inferClauseType(clauseCode, combinedRow);
+      if (!clauseCode) {
+        clauseCode = nextAutoCode(clauseType);
+      }
+      if (seenCodes.has(clauseCode)) continue;
+      seenCodes.add(clauseCode);
+
+      const unitType = clauseType === 'QUOTA' ? inferUnitType(`${quotaCell} ${excerpt}`) : 'COUNT';
+      const parsedQuota = parseQuotaInt(quotaCell || excerpt);
+      const quotaLimit = clauseType === 'QUOTA' ? Math.max(1, parsedQuota || 1) : 0;
+      const roleName = (roleCell || (clauseType === 'EXCLUSION' ? 'Solutions Architect' : 'Senior Engineer')).trim();
+      const rateCents = parseRateCents(rateCell || '$160/hr');
+      const baselineHours = parseHours(baselineCell || '16h', 16);
+      const category = inferCategory(title, excerpt, categoryCell);
+
+      const knownKws = KNOWN_KEYWORDS_BY_CODE.get(clauseCode);
+      const derivedKeywords =
+        explicitCodeMatch && knownKws
+          ? knownKws
+          : Array.from(new Set(normalizeTokens(`${title} ${excerpt} ${category}`))).join(',');
+
+      clauses.push({
+        clauseCode,
+        clauseType,
+        title,
+        excerpt,
+        category,
+        keywords: derivedKeywords,
+        quotaLimit,
+        unitType,
+        roleName,
+        rateCents,
+        baselineHours
+      });
+    }
   }
 
-  // 2. Fallback: parse unstructured bullet points / paragraphs if no structured table clauses found
+  // 2. Fallback: parse unstructured bullet points / paragraphs (English & Chinese)
   if (clauses.length === 0) {
     const plainLines = stripHtml(html)
       .split('\n')
       .map((l) => l.trim())
-      .filter((l) => l.length >= 12);
-
-    let qIdx = 1;
-    let exIdx = 1;
-    let inIdx = 1;
+      .filter((l) => l.length >= 6);
 
     for (const line of plainLines) {
       const lower = line.toLowerCase();
       let clauseType = null;
-      if (/\b(exclud|out of scope|not included)\b/.test(lower)) {
+      if (
+        /\b(exclud\w*|out of scope|not included|prohibited)\b/.test(lower) ||
+        /(不包含|除外|范围之外|排除|不涵盖)/.test(line)
+      ) {
         clauseType = 'EXCLUSION';
-      } else if (/\b(up to|maximum|max|limit|quota)\s+\d+/i.test(line)) {
+      } else if (
+        /\b(up to|maximum|max|limit|quota|retainer)\s+(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)\b/i.test(line) ||
+        /(?:最多|不超过|上限|配额|额度|包含).{0,6}(?:\d+|[一二两三四五六七八九十])/.test(line)
+      ) {
         clauseType = 'QUOTA';
-      } else if (/\b(included|in scope|deliverable)\b/.test(lower)) {
+      } else if (
+        /\b(included|in scope|deliverable)\b/.test(lower) ||
+        /(包含|范围内|交付物)/.test(line)
+      ) {
         clauseType = 'INCLUSION';
       }
       if (!clauseType) continue;
 
-      const clauseCode =
-        clauseType === 'QUOTA'
-          ? `Q-${String(qIdx++).padStart(2, '0')}`
-          : clauseType === 'EXCLUSION'
-            ? `EX-${String(exIdx++).padStart(2, '0')}`
-            : `IN-${String(inIdx++).padStart(2, '0')}`;
+      const clauseCode = nextAutoCode(clauseType);
+      seenCodes.add(clauseCode);
 
-      const numMatch = line.match(/(?:up to|max|maximum|limit|quota)[^\d]{0,12}(\d+)/i);
+      const unitType = clauseType === 'QUOTA' ? inferUnitType(line) : 'COUNT';
+      const numMatch =
+        line.match(/(?:up to|max|maximum|limit|quota|retainer)[^\da-z]{0,8}(\d+|one|two|three|four|five|six|seven|eight|nine|ten)/i) ||
+        line.match(/(?:最多|不超过|上限|配额|额度|包含).{0,6}(\d+|[一二两三四五六七八九十])/);
       const rateMatch = line.match(/\$\s*(\d+(?:\.\d{1,2})?)/);
       const title = line.slice(0, 80);
       const category = inferCategory(title, line, '');
+      const parsedLimit = numMatch ? parseWrittenNumber(numMatch[1], 2) : parseWrittenNumber(line, 2);
+
       clauses.push({
         clauseCode,
         clauseType,
@@ -370,8 +458,8 @@ export function parseSowHtml(xhtml, pageTitle = '') {
         excerpt: line.slice(0, 360),
         category,
         keywords: normalizeTokens(`${title} ${line} ${category}`).join(','),
-        quotaLimit: clauseType === 'QUOTA' ? Math.max(1, numMatch ? parseInt(numMatch[1], 10) : 2) : 0,
-        unitType: 'COUNT',
+        quotaLimit: clauseType === 'QUOTA' ? Math.max(1, parsedLimit) : 0,
+        unitType,
         roleName: clauseType === 'EXCLUSION' ? 'Solutions Architect' : 'Senior Engineer',
         rateCents: rateMatch ? Math.round(parseFloat(rateMatch[1]) * 100) : 18000,
         baselineHours: 16

@@ -1,5 +1,48 @@
 import { countValidWords, normalizeTokens } from '../utils/textUtils.js';
 
+function isNegatedOccurrence(fullTextLower, index) {
+  if (index <= 0) return false;
+  const rawWindow = fullTextLower.slice(Math.max(0, index - 55), index);
+  // Trim at nearest sentence/clause boundary
+  const boundaryIdx = Math.max(
+    rawWindow.lastIndexOf('.'),
+    rawWindow.lastIndexOf(';'),
+    rawWindow.lastIndexOf('!'),
+    rawWindow.lastIndexOf('?'),
+    rawWindow.lastIndexOf('\n'),
+    rawWindow.lastIndexOf('。'),
+    rawWindow.lastIndexOf('；'),
+    rawWindow.lastIndexOf(', but ')
+  );
+  const clausePrefix = boundaryIdx >= 0 ? rawWindow.slice(boundaryIdx + 1) : rawWindow;
+
+  if (
+    /\b(?:do\s+not|don't|does\s+not|doesn't|did\s+not|didn't|no|not|without|never|avoid|excluding|exclude|excluded|outside\s+of)\b/.test(
+      clausePrefix
+    )
+  ) {
+    return true;
+  }
+
+  if (/(?:不需要|不包含|不做|无需|不要|排除|禁止|严禁)/.test(clausePrefix)) {
+    return true;
+  }
+
+  return false;
+}
+
+function hasPositiveMention(fullTextLower, needle) {
+  if (!needle) return false;
+  let pos = fullTextLower.indexOf(needle);
+  while (pos !== -1) {
+    if (!isNegatedOccurrence(fullTextLower, pos)) {
+      return true;
+    }
+    pos = fullTextLower.indexOf(needle, pos + needle.length);
+  }
+  return false;
+}
+
 function scoreClauseMatch(clause, fullTextLower, issueTokenSet) {
   const kwList = String(clause.keywords || '')
     .split(',')
@@ -12,21 +55,21 @@ function scoreClauseMatch(clause, fullTextLower, issueTokenSet) {
   for (const kw of kwList) {
     if (kw.includes('-') || kw.includes(' ')) {
       const phrase = kw.replace(/-/g, ' ');
-      if (fullTextLower.includes(kw) || fullTextLower.includes(phrase)) {
+      if (hasPositiveMention(fullTextLower, kw) || hasPositiveMention(fullTextLower, phrase)) {
         score += 3;
         matchedKeywords.push(kw);
       }
-    } else if (issueTokenSet.has(kw)) {
+    } else if (issueTokenSet.has(kw) && hasPositiveMention(fullTextLower, kw)) {
       score += 2;
       matchedKeywords.push(kw);
-    } else if (kw.length >= 4 && fullTextLower.includes(kw)) {
+    } else if (kw.length >= 4 && hasPositiveMention(fullTextLower, kw)) {
       score += 1;
       matchedKeywords.push(kw);
     }
   }
 
   const cat = String(clause.category || '').toLowerCase();
-  if (cat && cat !== 'general' && fullTextLower.includes(cat)) {
+  if (cat && cat !== 'general' && hasPositiveMention(fullTextLower, cat)) {
     score += 2;
   }
 
@@ -40,10 +83,12 @@ export function evaluateScope({
   components = [],
   clausesWithUsage = [],
   requestedUnits = 1,
+  requestedHours = 0,
   existingAudit = null,
   skipMinWordCheck = false
 }) {
   const safeUnits = Math.max(1, Number(requestedUnits || 1));
+  const safeHours = Math.max(0, Math.round(Number(requestedHours || 0)));
 
   // 1. FR-03 Gate 1: Description word count check (< 15 words -> INSUFFICIENT_DETAIL)
   if (!skipMinWordCheck) {
@@ -124,6 +169,9 @@ export function evaluateScope({
 
   if (bestQuota) {
     const c = bestQuota.clause;
+    const isHours = String(c.unit_type || 'COUNT').toUpperCase() === 'HOURS';
+    const unitsNeeded = isHours ? Math.max(1, safeHours || safeUnits) : safeUnits;
+    const unitSuffix = isHours ? 'h' : '';
     const totalUsed = Number(c.used_units || 0);
     const selfHeld =
       existingAudit &&
@@ -134,7 +182,7 @@ export function evaluateScope({
     const usedExcludingSelf = Math.max(0, totalUsed - selfHeld);
     const limit = Number(c.quota_limit || 0);
 
-    if (usedExcludingSelf + safeUnits > limit) {
+    if (usedExcludingSelf + unitsNeeded > limit) {
       return {
         verdictStatus: 'QUOTA_EXCEEDED',
         reasonCode: 'QUOTA_EXCEEDED',
@@ -143,7 +191,7 @@ export function evaluateScope({
         matchedClause: c,
         quotaUsed: usedExcludingSelf,
         quotaLimit: limit,
-        verdictSummary: `Quota ${c.clause_code} (${c.title}) is full: ${usedExcludingSelf}/${limit} used, requesting +${safeUnits}. Generate a Change Order to expand quota.`,
+        verdictSummary: `Quota ${c.clause_code} (${c.title}) is full: ${usedExcludingSelf}${unitSuffix}/${limit}${unitSuffix} used, requesting +${unitsNeeded}${unitSuffix}. Generate a Change Order to expand quota.`,
         matchedExcerpt: c.excerpt,
         workCategory: c.category || 'general'
       };
@@ -153,11 +201,11 @@ export function evaluateScope({
       verdictStatus: 'IN_SCOPE',
       reasonCode: 'WITHIN_QUOTA',
       allowed: true,
-      allocatedUnits: safeUnits,
+      allocatedUnits: unitsNeeded,
       matchedClause: c,
-      quotaUsed: usedExcludingSelf + safeUnits,
+      quotaUsed: usedExcludingSelf + unitsNeeded,
       quotaLimit: limit,
-      verdictSummary: `Within locked SOW quota ${c.clause_code} (${c.title}): ${usedExcludingSelf + safeUnits}/${limit} allocated.`,
+      verdictSummary: `Within locked SOW quota ${c.clause_code} (${c.title}): ${usedExcludingSelf + unitsNeeded}${unitSuffix}/${limit}${unitSuffix} allocated.`,
       matchedExcerpt: c.excerpt,
       workCategory: c.category || 'general'
     };

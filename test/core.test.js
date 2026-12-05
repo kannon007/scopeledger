@@ -5,7 +5,9 @@ import {
   extractPlainTextFromAdf,
   countValidWords,
   sha256Hex,
-  formatUsd
+  formatUsd,
+  formatNextCoNumber,
+  parseWrittenNumber
 } from '../src/utils/textUtils.js';
 import { buildDemoSowHtml, parseSowHtml } from '../src/services/sowParser.js';
 import {
@@ -187,4 +189,197 @@ test('workflowRuleParser detects attached ScopeLedger Scope Gate from Jira workf
 
   const emptyRes = detectAttachedWorkflowValidator({ values: [] }, 'MSD');
   assert.equal(emptyRes.attached, false);
+});
+
+test('multi-project co_number isolation prevents cross-project collisions and coexists with legacy CO-01', () => {
+  assert.equal(formatNextCoNumber('MSD', 'CO', []), 'MSD-CO-01');
+  assert.equal(formatNextCoNumber('ACME', 'CO', []), 'ACME-CO-01');
+  assert.equal(formatNextCoNumber('MSD', 'CO', ['CO-01']), 'MSD-CO-02');
+  assert.equal(formatNextCoNumber('MSD', 'WV', ['WV-01', 'MSD-WV-02']), 'MSD-WV-03');
+  assert.notEqual(
+    formatNextCoNumber('MSD', 'CO', []),
+    formatNextCoNumber('ACME', 'CO', [])
+  );
+});
+
+test('workflowRuleParser isolates project workflows so Project B does not falsely inherit Project A gate', () => {
+  const jiraResponse = {
+    values: [
+      {
+        workflowId: { name: 'Software Simplified Workflow for Project MSD' },
+        validators: [
+          {
+            id: 'rule-123',
+            key: 'ari:cloud:jira::extension/94c14d5d-7f1c-4911-9d6c-196ae7676362/dev/static/scopeledger-scope-gate',
+            configuration: { disabled: false }
+          }
+        ]
+      }
+    ]
+  };
+
+  const msdRes = detectAttachedWorkflowValidator(jiraResponse, 'MSD', ['Software Simplified Workflow for Project MSD']);
+  assert.equal(msdRes.attached, true);
+
+  const proj2Res = detectAttachedWorkflowValidator(jiraResponse, 'PROJ2', ['Classic Default Workflow']);
+  assert.equal(proj2Res.attached, false);
+  assert.equal(proj2Res.siteWideAttached, true);
+});
+
+test('scopeEngine negation-aware matching prevents false positives on "Do NOT integrate Okta SSO"', () => {
+  const parsed = parseSowHtml(buildDemoSowHtml('DEMO'), 'Demo SOW');
+  const clausesWithUsage = parsed.clauses.map((c) => ({
+    id: `DEMO_${c.clauseCode}`,
+    clause_code: c.clauseCode,
+    clause_type: c.clauseType,
+    title: c.title,
+    excerpt: c.excerpt,
+    category: c.category,
+    keywords: c.keywords,
+    quota_limit: c.quotaLimit,
+    unit_type: c.unitType || 'COUNT',
+    role_name: c.roleName,
+    rate_cents: c.rateCents,
+    baseline_hours: c.baselineHours,
+    used_units: 0
+  }));
+
+  const res = evaluateScope({
+    summary: 'Build responsive web portal account profile settings page',
+    descriptionText:
+      'Implement standard email and password login for the responsive web portal user profile form. Do NOT add Okta SAML SSO or HubSpot integration in this sprint.',
+    clausesWithUsage
+  });
+  assert.equal(res.verdictStatus, 'IN_SCOPE');
+  assert.equal(res.matchedClause.clause_code, 'IN-01');
+  assert.equal(res.allowed, true);
+});
+
+test('sowParser parses generic non-Q01 tables, written English numbers, and HOURS retainers', () => {
+  assert.equal(parseWrittenNumber('up to two integrations'), 2);
+  assert.equal(parseWrittenNumber('最多三个接口'), 3);
+
+  const genericHtml = `
+    <h2>Deliverables &amp; Retainers</h2>
+    <table>
+      <thead>
+        <tr><th>Deliverable</th><th>Scope Description</th><th>Allowance</th><th>Rate</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>Monthly DevOps Support Retainer</td>
+          <td>Includes up to 40 hours of staging and CI/CD support per month.</td>
+          <td>40 hours</td>
+          <td>$175/hr</td>
+        </tr>
+        <tr>
+          <td>Third-Party Webhook Integrations</td>
+          <td>Up to two third-party API webhook connectors included.</td>
+          <td>Up to two</td>
+          <td>$190/hr</td>
+        </tr>
+        <tr>
+          <td>Legacy Oracle ERP Migration</td>
+          <td>Explicitly excluded from fixed fee scope.</td>
+          <td>Excluded</td>
+          <td>$220/hr</td>
+        </tr>
+      </tbody>
+    </table>
+  `;
+
+  const parsed = parseSowHtml(genericHtml, 'Generic Agency SOW');
+  assert.equal(parsed.clauses.length, 3);
+  const retainer = parsed.clauses.find((c) => c.unitType === 'HOURS');
+  assert.ok(retainer);
+  assert.equal(retainer.quotaLimit, 40);
+  assert.equal(retainer.rateCents, 17500);
+
+  const twoQuota = parsed.clauses.find((c) => c.title.includes('Webhook'));
+  assert.ok(twoQuota);
+  assert.equal(twoQuota.clauseType, 'QUOTA');
+  assert.equal(twoQuota.quotaLimit, 2);
+
+  const excl = parsed.clauses.find((c) => c.clauseType === 'EXCLUSION');
+  assert.ok(excl);
+});
+
+test('scopeEngine enforces HOURS retainer quotas and detects overflow accurately', () => {
+  const clausesWithUsage = [
+    {
+      id: 'DEMO_Q-01',
+      clause_code: 'Q-01',
+      clause_type: 'QUOTA',
+      title: 'Monthly DevOps Retainer',
+      excerpt: 'Includes 40 hours per month of DevOps staging & release support.',
+      category: 'devops',
+      keywords: 'devops,staging,deployment,pipeline,retainer',
+      quota_limit: 40,
+      unit_type: 'HOURS',
+      role_name: 'DevOps Engineer',
+      rate_cents: 16500,
+      baseline_hours: 8,
+      used_units: 36
+    }
+  ];
+
+  const fitRes = evaluateScope({
+    summary: 'Update staging deployment pipeline container cache',
+    descriptionText:
+      'Optimize our staging deployment pipeline Docker layer caching and release monitoring scripts for faster CI builds across environments.',
+    clausesWithUsage,
+    requestedHours: 4
+  });
+  assert.equal(fitRes.verdictStatus, 'IN_SCOPE');
+  assert.equal(fitRes.allocatedUnits, 4);
+
+  const overflowRes = evaluateScope({
+    summary: 'Rebuild staging deployment pipeline cluster',
+    descriptionText:
+      'Reconfigure staging deployment pipeline cluster autoscaling, blue-green release hooks, and log aggregation dashboards for production parity.',
+    clausesWithUsage,
+    requestedHours: 6
+  });
+  assert.equal(overflowRes.verdictStatus, 'QUOTA_EXCEEDED');
+  assert.equal(overflowRes.allowed, false);
+});
+
+test('multilingual CJK SOW parsing, word counting, and Chinese Jira issue scope matching', () => {
+  const cnSow = `
+    <p>包含核心Web门户页面与基础账号登录交付物。</p>
+    <p>最多包含2个第三方支付或短信接口对接，单价 $180/hr。</p>
+    <p>不包含企业级单点登录SSO以及遗留SAP数据迁移。</p>
+  `;
+  const parsed = parseSowHtml(cnSow, '中文合同 SOW');
+  assert.ok(parsed.clauses.length >= 2);
+
+  const shortCn = '加一个登录';
+  assert.ok(countValidWords(shortCn) < 15);
+
+  const detailedCn = '客户安全团队临时要求在上线前补充企业级单点登录SSO与遗留SAP数据迁移对接方案，并覆盖全部历史订单记录同步。';
+  assert.ok(countValidWords(detailedCn) >= 15);
+
+  const clausesWithUsage = parsed.clauses.map((c) => ({
+    id: `CN_${c.clauseCode}`,
+    clause_code: c.clauseCode,
+    clause_type: c.clauseType,
+    title: c.title,
+    excerpt: c.excerpt,
+    category: c.category,
+    keywords: c.keywords,
+    quota_limit: c.quotaLimit,
+    unit_type: c.unitType,
+    role_name: c.roleName,
+    rate_cents: c.rateCents,
+    baseline_hours: c.baselineHours,
+    used_units: 0
+  }));
+
+  const exclRes = evaluateScope({
+    summary: '补充企业级单点登录SSO对接',
+    descriptionText: detailedCn,
+    clausesWithUsage
+  });
+  assert.equal(exclRes.verdictStatus, 'EXCLUSION_HIT');
+  assert.equal(exclRes.allowed, false);
 });

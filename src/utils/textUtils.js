@@ -50,12 +50,68 @@ export function normalizePlainText(text) {
     .trim();
 }
 
+const ENGLISH_NUMBERS = {
+  one: 1, two: 2, three: 3, four: 4, five: 5,
+  six: 6, seven: 7, eight: 8, nine: 9, ten: 10,
+  eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15,
+  sixteen: 16, seventeen: 17, eighteen: 18, nineteen: 19, twenty: 20
+};
+
+const CHINESE_NUMBERS = {
+  一: 1, 二: 2, 两: 2, 兩: 2, 三: 3, 四: 4, 五: 5,
+  六: 6, 七: 7, 八: 8, 九: 9, 十: 10
+};
+
+export function parseWrittenNumber(raw, fallback = 0) {
+  const s = String(raw || '').trim();
+  if (!s) return fallback;
+
+  const digitMatch = s.match(/(\d+(?:\.\d+)?)/);
+  if (digitMatch) {
+    return Math.round(parseFloat(digitMatch[1]));
+  }
+
+  const lower = s.toLowerCase();
+  for (const [word, val] of Object.entries(ENGLISH_NUMBERS)) {
+    if (new RegExp(`\\b${word}\\b`, 'i').test(lower)) {
+      return val;
+    }
+  }
+
+  const cnMatch = s.match(/([一二两兩三四五六七八九十])/);
+  if (cnMatch && CHINESE_NUMBERS[cnMatch[1]] !== undefined) {
+    return CHINESE_NUMBERS[cnMatch[1]];
+  }
+
+  return fallback;
+}
+
+export function formatNextCoNumber(projectKey, prefix = 'CO', existingNumbers = []) {
+  const proj = String(projectKey || 'PROJ').trim().toUpperCase();
+  const safePrefix = String(prefix || 'CO').trim().toUpperCase();
+  const re = new RegExp(`^(?:${proj}-)?${safePrefix}-(\\d+)$`, 'i');
+  let maxNum = 0;
+  for (const num of existingNumbers || []) {
+    const m = String(num || '').trim().match(re);
+    if (m) {
+      maxNum = Math.max(maxNum, Number(m[1]));
+    }
+  }
+  return `${proj}-${safePrefix}-${String(maxNum + 1).padStart(2, '0')}`;
+}
+
 export function countValidWords(text) {
-  const cleaned = String(text || '')
-    .replace(/[^a-zA-Z0-9\u4e00-\u9fff]+/g, ' ')
+  const str = String(text || '');
+  const cjkMatches = str.match(/[\u4e00-\u9fff]/g) || [];
+  const cjkWeighted = cjkMatches.length > 0 ? Math.ceil(cjkMatches.length / 1.5) : 0;
+
+  const latinCleaned = str
+    .replace(/[\u4e00-\u9fff]+/g, ' ')
+    .replace(/[^a-zA-Z0-9]+/g, ' ')
     .trim();
-  if (!cleaned) return 0;
-  return cleaned.split(/\s+/).filter((w) => w.length > 0).length;
+  const latinCount = latinCleaned ? latinCleaned.split(/\s+/).filter((w) => w.length > 0).length : 0;
+
+  return latinCount + cjkWeighted;
 }
 
 export function sha256Hex(str) {
@@ -108,19 +164,46 @@ const STOP_WORDS = new Set([
   'work', 'out', 'two', 'three', 'one', 'prior', 'further', 'before', 'after'
 ]);
 
+const CJK_STOP_WORDS = new Set([
+  '需要', '我们', '可以', '进行', '一个', '这个', '以及', '相关', '功能', '系统',
+  '项目', '客户', '需求', '支持', '使用', '通过', '已经', '完成', '包含', '包括',
+  '提供', '实现', '开发', '页面', '内容', '范围', '合同', '条款', '要求', '平台'
+]);
+
 export function normalizeTokens(text) {
-  const raw = String(text || '')
+  const str = String(text || '');
+  const tokens = new Set();
+
+  // 1. Latin & numeric tokens
+  const latinRaw = str
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, ' ')
     .trim();
-  if (!raw) return [];
-  return Array.from(
-    new Set(
-      raw
-        .split(/\s+/)
-        .filter((t) => t.length >= 2 && !STOP_WORDS.has(t))
-    )
-  );
+  if (latinRaw) {
+    for (const t of latinRaw.split(/\s+/)) {
+      if (t.length >= 2 && !STOP_WORDS.has(t)) {
+        tokens.add(t);
+      }
+    }
+  }
+
+  // 2. CJK tokens (full short chunks + 2-char and 3-char sliding n-grams)
+  const cjkRuns = str.match(/[\u4e00-\u9fff]{2,}/g) || [];
+  for (const run of cjkRuns) {
+    if (run.length <= 6 && !CJK_STOP_WORDS.has(run)) {
+      tokens.add(run);
+    }
+    for (let i = 0; i <= run.length - 2; i += 1) {
+      const bi = run.slice(i, i + 2);
+      if (!CJK_STOP_WORDS.has(bi)) tokens.add(bi);
+      if (i <= run.length - 3) {
+        const tri = run.slice(i, i + 3);
+        if (!CJK_STOP_WORDS.has(tri)) tokens.add(tri);
+      }
+    }
+  }
+
+  return Array.from(tokens);
 }
 
 export function makeAdfDoc(paragraphs) {
@@ -132,5 +215,42 @@ export function makeAdfDoc(paragraphs) {
       type: 'paragraph',
       content: [{ type: 'text', text: String(text) }]
     }))
+  };
+}
+
+export function buildAdfAuditComment(heading, bullets = []) {
+  const content = [
+    {
+      type: 'paragraph',
+      content: [
+        {
+          type: 'text',
+          text: String(heading || 'ScopeLedger Audit Record'),
+          marks: [{ type: 'strong' }]
+        }
+      ]
+    }
+  ];
+
+  const cleanBullets = (bullets || []).map((b) => String(b || '').trim()).filter(Boolean);
+  if (cleanBullets.length > 0) {
+    content.push({
+      type: 'bulletList',
+      content: cleanBullets.map((line) => ({
+        type: 'listItem',
+        content: [
+          {
+            type: 'paragraph',
+            content: [{ type: 'text', text: line }]
+          }
+        ]
+      }))
+    });
+  }
+
+  return {
+    type: 'doc',
+    version: 1,
+    content
   };
 }

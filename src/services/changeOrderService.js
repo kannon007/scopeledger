@@ -5,7 +5,8 @@ import {
   safeJson,
   buildConfluenceUrl,
   formatUsd,
-  escapeHtml
+  escapeHtml,
+  postJiraAuditComment
 } from '../utils/atlassianApi';
 import {
   getContract,
@@ -381,11 +382,23 @@ export async function generateChangeOrder(
     actorAccountId
   });
 
+  await postJiraAuditComment(
+    issueKey,
+    `ScopeLedger — Change Order #${coNumber} Drafted`,
+    [
+      `Estimated Quote: ${formatUsd(quote.totalCents)} (${quote.hours}h × ${formatUsd(quote.rateCents)}/hr + ${quote.riskBufferPct}% buffer, ${finalRole})`,
+      `Basis: ${estimate.basisSummary}`,
+      confluenceUrl ? `Confluence Document: ${confluenceUrl}` : 'Confluence Document created under bound SOW.',
+      'Status: DRAFT (Pending Client Approval — Jira In Progress gate remains locked until approved).'
+    ],
+    { preferUser: true }
+  );
+
   return saved;
 }
 
 export async function approveChangeOrder(projectKey, coNumber, actorAccountId = '') {
-  const co = await getChangeOrderByNumber(coNumber);
+  const co = await getChangeOrderByNumber(coNumber, projectKey);
   if (!co) throw new Error(`Change Order ${coNumber} not found.`);
   if (co.status === 'APPROVED') return co;
 
@@ -489,6 +502,17 @@ export async function approveChangeOrder(projectKey, coNumber, actorAccountId = 
     );
   }
 
+  await postJiraAuditComment(
+    co.issue_key,
+    `ScopeLedger — Change Order #${co.co_number} CLIENT APPROVED (Gate Unlocked)`,
+    [
+      `Recovered Revenue: ${formatUsd(co.total_cents)} (${co.estimated_hours}h × ${formatUsd(co.rate_cents)}/hr + ${co.risk_buffer_pct}% buffer)`,
+      `SOW Amendment: ${targetClauseCode}`,
+      co.confluence_url ? `Approved Confluence Quote: ${co.confluence_url}` : 'Confluence Change Order updated to CLIENT APPROVED.'
+    ],
+    { preferUser: true }
+  );
+
   return updatedCo;
 }
 
@@ -571,6 +595,17 @@ export async function applyGoodwillWaiver(
       { preferUser: true }
     );
   }
+
+  await postJiraAuditComment(
+    issueKey,
+    `ScopeLedger — Goodwill Waiver #${waiverNumber} Recorded (Gate Unlocked)`,
+    [
+      `Waived Goodwill Value: ${formatUsd(quote.totalCents)} (${quote.hours}h × ${formatUsd(quote.rateCents)}/hr + ${quote.riskBufferPct}% buffer)`,
+      `Commercial Justification: ${cleanReason}`,
+      'Logged in the project Waived Goodwill Value ledger for renewal leverage.'
+    ],
+    { preferUser: true }
+  );
 
   return savedWaiver;
 }

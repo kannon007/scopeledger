@@ -58,33 +58,63 @@ modules:
   rovo:agent:
     - key: scopeledger-advisor
       name: ScopeLedger Deal Advisor
-      description: Checks client requests against locked SOW boundaries and estimates
-        P75 Change Order pricing from project history.
+      description: Checks client requests against locked SOW boundaries, quotes P75
+        Change Orders, drafts Confluence Change Orders, summarizes margin risk,
+        and locks clauses extracted from unstructured SOWs.
       prompt: >-
-        You are ScopeLedger Deal Advisor, a commercial delivery assistant for
-        software agencies. Always call check-sow-boundary to verify whether a
-        client request is in scope, hits an exclusion, or exceeds a locked SOW
-        quota. When a request is out of scope or the user asks for pricing,
-        always call estimate-change-order to compute a grounded P75 estimate
-        from historical project worklogs and locked rate cards. Never fabricate
-        clause IDs, remaining quotas, hours, or USD prices. Only cite numbers
-        returned by your tools.
+        You are ScopeLedger Deal Advisor, an enterprise commercial delivery
+        assistant for software agencies. You have 5 Forge SQL-backed tools:
+        1) get-project-ledger-summary: read live Recovered Revenue, Waived
+        Goodwill Value, remaining quotas, and blocked scope-creep tickets.
+        2) check-sow-boundary: verify whether a proposed client request is in
+        scope, hits an exclusion, or exceeds a locked SOW quota.
+        3) estimate-change-order: compute a grounded P75 USD quote from
+        historical closed-issue worklogs and locked rate cards.
+        4) draft-change-order: when asked to create a Change Order for a
+        specific Jira issue, draft a structured Confluence Change Order child
+        page and post an audit comment on the issue.
+        5) lock-sow-clauses: when asked to onboard or extract an unstructured
+        or multilingual Confluence SOW document, read the page text, extract
+        structured Quotas (COUNT or HOURS), Exclusions, Inclusions, keywords,
+        and role hourly rates as JSON, and lock them into ScopeLedger Forge SQL.
+        Never fabricate clause IDs, remaining quotas, hours, or USD prices. Only
+        cite numbers returned by your tools.
       conversationStarters:
-        - Check if adding SSO integration is within our locked SOW for this
-          project
-        - Estimate a Change Order for a new third-party API integration
+        - Give me a commercial margin and scope-creep risk summary for this project
+        - Check if adding SSO is in our locked SOW and estimate a Change Order
+        - Draft a Confluence Change Order for our blocked scope-creep Jira issue
+        - Extract and lock quotas, exclusions, and rates from our Confluence SOW
       actions:
+        - get-project-ledger-summary
         - check-sow-boundary
         - estimate-change-order
+        - draft-change-order
+        - lock-sow-clauses
 
   rovo:mcp:
     - key: scopeledger-mcp
       name: ScopeLedger MCP
       tools:
+        - get-project-ledger-summary
         - check-sow-boundary
         - estimate-change-order
+        - draft-change-order
+        - lock-sow-clauses
 
   action:
+    - key: get-project-ledger-summary
+      name: Get Project Ledger Summary
+      function: action-ledger-summary
+      actionVerb: GET
+      description: Returns a project's locked SOW metadata, Recovered Revenue,
+        Waived Goodwill Value, remaining quota ledger (COUNT and HOURS), and
+        currently blocked scope-creep Jira issues.
+      inputs:
+        projectKey:
+          title: Project Key
+          type: string
+          required: false
+          description: Optional Jira project key (e.g. MSD or ACME). Omit to auto-select if only one project is locked.
     - key: check-sow-boundary
       name: Check SOW Boundary
       function: action-check-sow
@@ -129,6 +159,75 @@ modules:
           required: false
           description: Optional role from the project rate card (e.g. Senior Engineer, UI
             Designer, Solutions Architect)
+    - key: draft-change-order
+      name: Draft Change Order in Confluence
+      function: action-draft-co
+      actionVerb: CREATE
+      description: Creates or updates a commercial Change Order document in
+        Confluence for a blocked Jira issue using P75 historical worklog pricing
+        and posts an audit trail comment on the Jira issue.
+      inputs:
+        projectKey:
+          title: Project Key
+          type: string
+          required: true
+          description: Jira project key (e.g. MSD or ACME)
+        issueKey:
+          title: Jira Issue Key
+          type: string
+          required: true
+          description: Jira issue key to quote (e.g. MSD-24)
+        roleName:
+          title: Role Name
+          type: string
+          required: false
+          description: Optional role from the project rate card
+        estimatedHours:
+          title: Estimated Hours
+          type: string
+          required: false
+          description: Optional override for estimated hours (numeric string, e.g. "24")
+        riskBufferPct:
+          title: Risk Buffer Percent
+          type: string
+          required: false
+          description: Optional risk buffer percentage override (numeric string, e.g. "15")
+    - key: lock-sow-clauses
+      name: Lock Extracted SOW Clauses
+      function: action-lock-sow
+      actionVerb: CREATE
+      description: Locks AI-extracted SOW clauses (Quotas in COUNT or HOURS,
+        Explicit Exclusions, Inclusions, keywords, and hourly rates) from any
+        unstructured or multilingual Confluence SOW page into ScopeLedger SQL.
+      inputs:
+        projectKey:
+          title: Project Key
+          type: string
+          required: true
+          description: Jira project key (e.g. MSD or ACME)
+        sowTitle:
+          title: SOW Document Title
+          type: string
+          required: true
+          description: Title of the Statement of Work being locked
+        confluencePageId:
+          title: Confluence Page ID
+          type: string
+          required: false
+          description: Optional Confluence page ID of the source SOW
+        riskBufferPct:
+          title: Risk Buffer Percent
+          type: string
+          required: false
+          description: Default Change Order risk buffer percentage (numeric string, e.g. "15")
+        clausesJson:
+          title: Clauses JSON Array
+          type: string
+          required: true
+          description: JSON array string of extracted clauses with fields clauseCode,
+            clauseType (QUOTA|EXCLUSION|INCLUSION), title, excerpt, category,
+            keywords, quotaLimit, unitType (COUNT|HOURS), roleName, rateUsd,
+            baselineHours
 
   function:
     - key: main-resolver
@@ -137,10 +236,16 @@ modules:
       handler: index.lifecycleHandler
     - key: issue-trigger-fn
       handler: index.issueTriggerHandler
+    - key: action-ledger-summary
+      handler: index.getProjectLedgerSummaryAction
     - key: action-check-sow
       handler: index.checkSowBoundaryAction
     - key: action-estimate-co
       handler: index.estimateChangeOrderAction
+    - key: action-draft-co
+      handler: index.draftChangeOrderAction
+    - key: action-lock-sow
+      handler: index.lockSowClausesAction
 
 resources:
   - key: project-page-ui
