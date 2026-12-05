@@ -1,0 +1,19 @@
+{
+  "name": "scopeledger",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Atlassian Forge native SOW contract scope-creep prevention and Change Order revenue recovery system",
+  "scripts": {
+    "lint": "\"C:\\Users\\wangy\\.atlassian-forge-cli\\aforge.cmd\" lint",
+    "deploy": "\"C:\\Users\\wangy\\.atlassian-forge-cli\\aforge.cmd\" deploy --non-interactive",
+    "eligibility": "\"C:\\Users\\wangy\\.atlassian-forge-cli\\aforge.cmd\" eligibility"
+  },
+  "dependencies": {
+    "@forge/api": "latest",
+    "@forge/bridge": "latest",
+    "@forge/react": "latest",
+    "@forge/resolver": "latest",
+    "@forge/sql": "latest",
+    "react": "^18.2.0"
+  }
+}

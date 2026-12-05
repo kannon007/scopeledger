@@ -1,0 +1,180 @@
+modules:
+  sql:
+    - key: main
+      engine: mysql
+
+  jira:projectPage:
+    - key: scopeledger-project-page
+      resource: project-page-ui
+      resolver:
+        function: main-resolver
+      render: native
+      title: ScopeLedger
+
+  jira:issuePanel:
+    - key: scopeledger-issue-panel
+      resource: issue-panel-ui
+      resolver:
+        function: main-resolver
+      render: native
+      title: ScopeLedger Scope Audit
+      icon: https://developer.atlassian.com/platform/forge/images/issue-panel-icon.svg
+
+  jira:workflowValidator:
+    - key: scopeledger-scope-gate
+      name: ScopeLedger Scope Gate
+      description: Blocks transition to In Progress unless the issue passed
+        ScopeLedger SOW audit (IN_SCOPE, CO_APPROVED, or WAIVED) and was not
+        edited after audit.
+      projectTypes:
+        - company-managed
+        - team-managed
+      expression: >-
+        issue.properties['scopeledger_verdict'] != null && ['IN_SCOPE',
+        'CO_APPROVED',
+        'WAIVED'].includes(issue.properties['scopeledger_verdict'].status) &&
+        issue.summary == issue.properties['scopeledger_verdict'].auditedSummary
+        && (issue.description == null ? '' : issue.description.plainText) ==
+        (issue.properties['scopeledger_verdict'].auditedDescription != null ?
+        issue.properties['scopeledger_verdict'].auditedDescription : '')
+      errorMessage: >-
+        ScopeLedger Gate Blocked: Issue has not passed SOW audit, exceeds
+        contract quota, hits an exclusion, or was modified after audit. Open the
+        ScopeLedger panel to audit, generate a Change Order, or apply a Goodwill
+        Waiver.
+
+  trigger:
+    - key: app-lifecycle-trigger
+      function: lifecycle-fn
+      events:
+        - avi:forge:installed:app
+        - avi:forge:upgraded:app
+    - key: issue-events-trigger
+      function: issue-trigger-fn
+      events:
+        - avi:jira:created:issue
+        - avi:jira:updated:issue
+
+  rovo:agent:
+    - key: scopeledger-advisor
+      name: ScopeLedger Deal Advisor
+      description: Checks client requests against locked SOW boundaries and estimates
+        P75 Change Order pricing from project history.
+      prompt: >-
+        You are ScopeLedger Deal Advisor, a commercial delivery assistant for
+        software agencies. Always call check-sow-boundary to verify whether a
+        client request is in scope, hits an exclusion, or exceeds a locked SOW
+        quota. When a request is out of scope or the user asks for pricing,
+        always call estimate-change-order to compute a grounded P75 estimate
+        from historical project worklogs and locked rate cards. Never fabricate
+        clause IDs, remaining quotas, hours, or USD prices. Only cite numbers
+        returned by your tools.
+      conversationStarters:
+        - Check if adding SSO integration is within our locked SOW for this
+          project
+        - Estimate a Change Order for a new third-party API integration
+      actions:
+        - check-sow-boundary
+        - estimate-change-order
+
+  rovo:mcp:
+    - key: scopeledger-mcp
+      name: ScopeLedger MCP
+      tools:
+        - check-sow-boundary
+        - estimate-change-order
+
+  action:
+    - key: check-sow-boundary
+      name: Check SOW Boundary
+      function: action-check-sow
+      actionVerb: GET
+      description: Checks a proposed client requirement against the locked SOW
+        clauses, remaining quotas, and explicit exclusions stored in ScopeLedger
+        Forge SQL.
+      inputs:
+        projectKey:
+          title: Project Key
+          type: string
+          required: true
+          description: Jira project key (e.g. DEMO or ACME)
+        requestDescription:
+          title: Request Description
+          type: string
+          required: true
+          description: Plain-text description of the client's proposed feature or change
+            request
+    - key: estimate-change-order
+      name: Estimate Change Order
+      function: action-estimate-co
+      actionVerb: GET
+      description: Estimates Change Order hours and USD pricing range using P75
+        historical closed-issue worklogs and locked role rate cards for a Jira
+        project.
+      inputs:
+        projectKey:
+          title: Project Key
+          type: string
+          required: true
+          description: Jira project key (e.g. DEMO or ACME)
+        workCategory:
+          title: Work Category
+          type: string
+          required: true
+          description: Work category or component (e.g. integration, frontend, backend,
+            reporting, auth)
+        roleName:
+          title: Role Name
+          type: string
+          required: false
+          description: Optional role from the project rate card (e.g. Senior Engineer, UI
+            Designer, Solutions Architect)
+
+  function:
+    - key: main-resolver
+      handler: index.resolverHandler
+    - key: lifecycle-fn
+      handler: index.lifecycleHandler
+    - key: issue-trigger-fn
+      handler: index.issueTriggerHandler
+    - key: action-check-sow
+      handler: index.checkSowBoundaryAction
+    - key: action-estimate-co
+      handler: index.estimateChangeOrderAction
+
+resources:
+  - key: project-page-ui
+    path: src/frontend/projectPage.jsx
+  - key: issue-panel-ui
+    path: src/frontend/issuePanel.jsx
+
+app:
+  runtime:
+    name: nodejs24.x
+  id: ari:cloud:ecosystem::app/94c14d5d-7f1c-4911-9d6c-196ae7676362
+  compatibility:
+    jira:
+      required: true
+    confluence:
+      required: false
+  rovo:
+    tag: sowguard
+    description: SOW scope-creep guard, quota ledger, and P75 change order estimator
+      for agencies.
+    keywords:
+      - sow
+      - scope
+      - quota
+      - change-order
+      - agency
+
+permissions:
+  scopes:
+    - storage:app
+    - read:jira-work
+    - write:jira-work
+    - read:jira-user
+    - manage:jira-configuration
+    - read:space:confluence
+    - read:page:confluence
+    - write:page:confluence

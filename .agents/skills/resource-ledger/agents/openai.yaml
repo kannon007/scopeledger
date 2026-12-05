@@ -1,0 +1,4 @@
+interface:
+  display_name: "Resource Ledger"
+  short_description: "Manage masked server/API inventory & encrypted vault"
+  default_prompt: "Use $resource-ledger to inspect or update resources/inventory/ servers and APIs safely and verify zero secret/IP exposure."

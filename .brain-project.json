@@ -1,0 +1,35 @@
+{
+  "schema": "personal-brain-project-v1",
+  "name": "scopeledger",
+  "requirement": "ScopeLedger: Atlassian Forge native SOW contract scope-creep prevention and Change Order revenue recovery system (Jira + Confluence + Forge SQL + Rovo Agent + Rovo MCP + Workflow Validator) for Codegeist 2026",
+  "domains": [
+    "common"
+  ],
+  "layers": [
+    "architecture",
+    "data-infra",
+    "ai-agent"
+  ],
+  "langs": [
+    "solidity",
+    "sql"
+  ],
+  "archetype": "general",
+  "allocated_skills": [
+    "skeptical-gate",
+    "resource-ledger"
+  ],
+  "allocated_domain_docs": [
+    "knowledge/domains/web3/onchain-arbitrage-verification.md",
+    "knowledge/domains/common/ai-skeptical-collaboration.md",
+    "knowledge/domains/quant/anti-illusion-and-overfit.md",
+    "knowledge/domains/web-app/backend/zero-trust-and-service-ops.md"
+  ],
+  "allocated_mistakes": [
+    "MISTAKE-008",
+    "MISTAKE-009",
+    "MISTAKE-004"
+  ],
+  "brain_root_hint": "<BRAIN_ROOT>",
+  "created_at_cst": "2026-12-04 16:54 +0800"
+}
