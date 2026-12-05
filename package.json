@@ -4,9 +4,10 @@
   "private": true,
   "description": "Atlassian Forge native SOW contract scope-creep prevention and Change Order revenue recovery system",
   "scripts": {
-    "lint": "\"C:\\Users\\wangy\\.atlassian-forge-cli\\aforge.cmd\" lint",
-    "deploy": "\"C:\\Users\\wangy\\.atlassian-forge-cli\\aforge.cmd\" deploy --non-interactive",
-    "eligibility": "\"C:\\Users\\wangy\\.atlassian-forge-cli\\aforge.cmd\" eligibility"
+    "test": "node --test test/core.test.js",
+    "lint": "forge lint",
+    "deploy": "forge deploy",
+    "eligibility": "forge eligibility -e production"
   },
   "dependencies": {
     "@forge/api": "latest",

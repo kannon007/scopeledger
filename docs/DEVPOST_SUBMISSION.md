@@ -7,12 +7,14 @@
 ## Basic Submission Fields
 
 - **Project Name:** `ScopeLedger`
-- **Elevator Pitch / Tagline:** `Turn Confluence SOWs into Jira scope gates & paid Change Orders.` *(64 chars)*
+- **Elevator Pitch / Tagline:** `Turn Confluence SOWs into Jira scope gates & Change Orders.` *(59 chars)*
 - **Main Category:** `Apps for Business Teams`
 - **Bonus Prize Tracks (check both):**
   - `Best App with Atlassian MCP` (`rovo:mcp` + `SKILL.md`)
   - `Best Agents` (`rovo:agent` — ScopeLedger Deal Advisor)
 - **Built With:** `atlassian-forge`, `jira`, `confluence`, `rovo`, `mcp`, `forge-sql`, `ui-kit`, `nodejs`, `react`
+- **Forge App ID:** `ari:cloud:ecosystem::app/94c14d5d-7f1c-4911-9d6c-196ae7676362`
+- **Public YouTube Demo Video (3:46):** `https://youtu.be/14wrlcCxXl0`
 - **GitHub Repository URL:** `https://github.com/kannon007/scopeledger`
 - **Companion MCP Skill (`SKILL.md`):** `https://github.com/kannon007/scopeledger/blob/main/SKILL.md`
 - **Production App Installation Link (Jira + Confluence):**

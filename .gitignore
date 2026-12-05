@@ -6,3 +6,12 @@ dist/
 *.log
 .DS_Store
 Thumbs.db
+demo/
+AGENTS.md
+CLAUDE.md
+.brain-project.json
+.agents/
+.claude/
+docs/SPEC.md
+scratch/
+tests/

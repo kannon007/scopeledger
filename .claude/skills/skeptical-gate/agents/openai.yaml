@@ -1,4 +1,0 @@
-interface:
-  display_name: "Skeptical Intake Gate"
-  short_description: "XY-problem root check, subtraction, pre-mortem & falsification gate"
-  default_prompt: "Use $skeptical-gate to verify true root needs (XY-problem check), ask concise disambiguating questions if needed, evaluate subtraction, pre-mortem counterexamples, second-order impacts, zero-trust/cost risks, and cheap ground-truth falsification before writing implementation code."
