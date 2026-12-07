@@ -11,7 +11,9 @@ import {
   getContract,
   getClausesWithUsage,
   getIssueAudit,
-  upsertIssueAudit
+  getProjectAudits,
+  upsertIssueAudit,
+  updateContractEnforcementMode
 } from '../db/schema';
 import { evaluateScope } from './scopeEngine';
 import { estimateChangeOrder, syncIssueVerdictProperty } from './changeOrderService';
@@ -122,6 +124,7 @@ export async function auditJiraIssue(
       status: result.verdictStatus,
       reasonCode: result.reasonCode,
       clauseCode: result.matchedClause?.clause_code || null,
+      enforcementMode: contract.enforcement_mode || 'HARD_GATE',
       contentHash,
       auditedSummary: summary,
       auditedDescription,
@@ -193,6 +196,7 @@ export async function handleIssueLifecycleEvent(event) {
           status: 'STALE_REAUDIT_REQUIRED',
           reasonCode: 'CONTENT_TAMPERED',
           clauseCode: existing.clause_code || null,
+          enforcementMode: contract.enforcement_mode || 'HARD_GATE',
           contentHash: newHash,
           auditedSummary: existing.audited_summary,
           auditedDescription: existing.audited_description,
@@ -217,7 +221,8 @@ export async function overrideIssueVerdict(
     throw new Error('A commercial or delivery justification (at least 5 characters) is required for PM Override.');
   }
 
-  const [issue, clauses] = await Promise.all([
+  const [contract, issue, clauses] = await Promise.all([
+    getContract(projectKey),
     fetchJiraIssue(issueKey, { preferUser: true }),
     getClausesWithUsage(projectKey)
   ]);
@@ -268,6 +273,7 @@ export async function overrideIssueVerdict(
       status: 'IN_SCOPE',
       reasonCode: 'PM_OVERRIDE',
       clauseCode: chosenClause?.clause_code || 'PM-OVERRIDE',
+      enforcementMode: contract?.enforcement_mode || 'HARD_GATE',
       contentHash,
       auditedSummary: summary,
       auditedDescription,
@@ -353,5 +359,40 @@ export async function reauditProjectIssues(projectKey, actorAccountId = '') {
     reauditedCount,
     skippedApprovedCount,
     blockedCount
+  };
+}
+
+export async function syncEnforcementModeToOpenIssues(projectKey, mode = 'HARD_GATE') {
+  const safeMode = String(mode || '').toUpperCase() === 'ADVISORY' ? 'ADVISORY' : 'HARD_GATE';
+  const contract = await updateContractEnforcementMode(projectKey, safeMode);
+  const audits = await getProjectAudits(projectKey);
+  const recent = audits.slice(0, 30);
+
+  let syncedIssues = 0;
+  await Promise.all(
+    recent.map(async (a) => {
+      const ok = await syncIssueVerdictProperty(
+        a.issue_key,
+        {
+          status: a.verdict_status,
+          reasonCode: a.reason_code,
+          clauseCode: a.clause_code || null,
+          enforcementMode: safeMode,
+          contentHash: a.content_hash || '',
+          auditedSummary: a.audited_summary || '',
+          auditedDescription: a.audited_description || '',
+          auditedAt: new Date().toISOString()
+        },
+        { preferUser: true }
+      );
+      if (ok) syncedIssues += 1;
+    })
+  );
+
+  return {
+    ok: true,
+    mode: safeMode,
+    contract,
+    syncedIssues
   };
 }

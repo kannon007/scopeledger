@@ -254,3 +254,54 @@ export function buildAdfAuditComment(heading, bullets = []) {
     content
   };
 }
+
+export function buildClientEmailBrief({ co, contract, audit, issueKey }) {
+  if (!co) return null;
+  const safeIssue = String(issueKey || co.issue_key || '').trim();
+  const summary = String(audit?.audited_summary || safeIssue).trim();
+  const contractTitle = String(contract?.confluence_title || 'Signed Statement of Work').trim();
+  const clauseCode = String(co.clause_code || audit?.clause_code || 'SOW Scope').trim();
+  const excerpt = String(audit?.matched_excerpt || '').trim();
+  const totalUsd = formatUsd(co.total_cents);
+  const rateUsd = formatUsd(co.rate_cents);
+  const hours = Number(co.estimated_hours || 0);
+  const buffer = Number(co.risk_buffer_pct ?? 15);
+  const roleName = String(co.role_name || 'Senior Engineer').trim();
+
+  const subject = `Change Order #${co.co_number}: ${summary} (${totalUsd})`;
+
+  const lines = [
+    'Hi [Client Name],',
+    '',
+    `Before our team starts work on "${summary}" (${safeIssue}), we flagged that this request falls outside our signed SOW (${contractTitle}) under clause ${clauseCode}.`
+  ];
+
+  if (excerpt) {
+    lines.push(`Contract reference: "${excerpt}"`);
+  }
+
+  lines.push(
+    '',
+    `Change Order #${co.co_number} Summary:`,
+    `- Scope: ${summary} (${safeIssue})`,
+    `- Effort & Rate: ${hours}h (${roleName}) x ${rateUsd}/hr + ${buffer}% delivery buffer`,
+    `- Fixed Fee: ${totalUsd}`
+  );
+
+  if (co.confluence_url) {
+    lines.push(`- Full Quote Document: ${co.confluence_url}`);
+  }
+
+  lines.push(
+    '',
+    'Reply "Approved" to confirm this Change Order so our team can move it into development right away.',
+    '',
+    'Best,',
+    '[Your Name]'
+  );
+
+  return {
+    subject,
+    body: lines.join('\n')
+  };
+}

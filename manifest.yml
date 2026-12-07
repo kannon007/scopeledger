@@ -30,13 +30,14 @@ modules:
         - company-managed
         - team-managed
       expression: >-
-        issue.properties['scopeledger_verdict'] != null && ['IN_SCOPE',
-        'CO_APPROVED',
+        issue.properties['scopeledger_verdict'] != null &&
+        (issue.properties['scopeledger_verdict'].enforcementMode == 'ADVISORY' ||
+        (['IN_SCOPE', 'CO_APPROVED',
         'WAIVED'].includes(issue.properties['scopeledger_verdict'].status) &&
-        issue.summary == issue.properties['scopeledger_verdict'].auditedSummary
-        && (issue.description == null ? '' : issue.description.plainText) ==
+        issue.summary == issue.properties['scopeledger_verdict'].auditedSummary &&
+        (issue.description == null ? '' : issue.description.plainText) ==
         (issue.properties['scopeledger_verdict'].auditedDescription != null ?
-        issue.properties['scopeledger_verdict'].auditedDescription : '')
+        issue.properties['scopeledger_verdict'].auditedDescription : '')))
       errorMessage: >-
         ScopeLedger Gate Blocked: Issue has not passed SOW audit, exceeds
         contract quota, hits an exclusion, or was modified after audit. Open the

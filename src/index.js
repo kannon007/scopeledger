@@ -20,14 +20,16 @@ import {
   safeJson,
   buildConfluenceUrl,
   checkUserProjectAdmin,
-  assertProjectAdmin
+  assertProjectAdmin,
+  buildClientEmailBrief
 } from './utils/atlassianApi';
 import { parseSowHtml } from './services/sowParser';
 import {
   auditJiraIssue,
   handleIssueLifecycleEvent,
   overrideIssueVerdict,
-  reauditProjectIssues
+  reauditProjectIssues,
+  syncEnforcementModeToOpenIssues
 } from './services/scopeAuditor';
 import {
   estimateChangeOrder,
@@ -272,6 +274,13 @@ resolver.define('reauditProjectIssues', async (req) => {
   return reauditProjectIssues(projectKey, resolveAccountId(req));
 });
 
+resolver.define('setEnforcementMode', async (req) => {
+  const projectKey = resolveProjectKey(req);
+  await assertProjectAdmin(projectKey, 'switch enforcement mode');
+  const mode = req?.payload?.mode || 'HARD_GATE';
+  return syncEnforcementModeToOpenIssues(projectKey, mode);
+});
+
 resolver.define('checkWorkflowGate', async (req) => {
   const projectKey = resolveProjectKey(req);
   return attemptAutoAttachValidator(projectKey);
@@ -337,6 +346,11 @@ resolver.define('getIssuePanelData', async (req) => {
     }
   }
 
+  const clientEmailBrief =
+    activeCo && activeCo.order_type === 'PAID_CO'
+      ? buildClientEmailBrief({ co: activeCo, contract, audit, issueKey })
+      : null;
+
   return {
     projectKey,
     issueKey,
@@ -351,6 +365,7 @@ resolver.define('getIssuePanelData', async (req) => {
       unit_type: c.unit_type || 'COUNT'
     })),
     activeCo,
+    clientEmailBrief,
     estimate,
     roleOptions: Array.from(roleMap.values()),
     permissions: {

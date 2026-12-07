@@ -289,6 +289,30 @@ const ProjectPage = () => {
     }
   };
 
+  const handleToggleEnforcementMode = async () => {
+    const current = data?.contract?.enforcement_mode || 'HARD_GATE';
+    const nextMode = current === 'HARD_GATE' ? 'ADVISORY' : 'HARD_GATE';
+    setBusyAction('mode');
+    setBanner(null);
+    setError(null);
+    try {
+      const res = await invoke('setEnforcementMode', { mode: nextMode });
+      setBanner({
+        appearance: 'confirmation',
+        title: nextMode === 'ADVISORY' ? 'Switched to Advisory Mode' : 'Switched to Hard Gate Mode',
+        body:
+          nextMode === 'ADVISORY'
+            ? `Synced ${res.syncedIssues} issue(s). Out-of-scope work is flagged and tracked on the dashboard without blocking transitions into In Progress.`
+            : `Synced ${res.syncedIssues} issue(s). Unapproved or edited out-of-scope issues are now blocked from entering In Progress.`
+      });
+      await loadDashboard();
+    } catch (err) {
+      setError(err?.message || String(err));
+    } finally {
+      setBusyAction('');
+    }
+  };
+
   const handleApproveCo = async (coNumber) => {
     setBusyAction(`approve_${coNumber}`);
     setError(null);
@@ -324,6 +348,7 @@ const ProjectPage = () => {
   const changeOrders = data?.changeOrders || [];
   const drift = data?.drift || {};
   const gate = data?.workflowGate || {};
+  const enforcementMode = contract?.enforcement_mode || 'HARD_GATE';
   const isProjectAdmin = data?.permissions?.isProjectAdmin !== false;
   const pageOptions = (data?.confluencePages || []).map((p) => ({
     label: `${p.title} (v${p.version})`,
@@ -501,6 +526,11 @@ const ProjectPage = () => {
                 <Lozenge appearance={gate.attached ? 'success' : 'moved'}>
                   {gate.attached ? 'WORKFLOW GATE ACTIVE' : 'WORKFLOW GATE: SETUP NEEDED'}
                 </Lozenge>
+                {contract ? (
+                  <Lozenge appearance={enforcementMode === 'ADVISORY' ? 'new' : 'removed'}>
+                    {enforcementMode === 'ADVISORY' ? 'ADVISORY MODE' : 'HARD GATE'}
+                  </Lozenge>
+                ) : null}
               </Inline>
               {contract ? (
                 <Inline space="space.100" alignBlock="center">
@@ -520,6 +550,16 @@ const ProjectPage = () => {
               <Button appearance="subtle" onClick={() => setGateModalOpen(true)}>
                 Workflow Gate
               </Button>
+              {contract ? (
+                <LoadingButton
+                  appearance="subtle"
+                  isDisabled={!isProjectAdmin}
+                  isLoading={busyAction === 'mode'}
+                  onClick={handleToggleEnforcementMode}
+                >
+                  {enforcementMode === 'ADVISORY' ? 'Switch to Hard Gate' : 'Switch to Advisory'}
+                </LoadingButton>
+              ) : null}
               {contract ? (
                 <LoadingButton
                   appearance="subtle"

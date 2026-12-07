@@ -101,6 +101,9 @@ const IssuePanel = () => {
   const [overrideClauseId, setOverrideClauseId] = useState('');
   const [overrideReason, setOverrideReason] = useState('');
 
+  // Client Email Brief Modal
+  const [emailModalOpen, setEmailModalOpen] = useState(false);
+
   const loadPanel = useCallback(async () => {
     try {
       setError(null);
@@ -254,7 +257,9 @@ const IssuePanel = () => {
   const contract = data?.contract;
   const matchedClause = data?.matchedClause;
   const activeCo = data?.activeCo;
+  const clientEmailBrief = data?.clientEmailBrief;
   const estimate = data?.estimate;
+  const enforcementMode = contract?.enforcement_mode || 'HARD_GATE';
   const isProjectAdmin = data?.permissions?.isProjectAdmin !== false;
   const status = audit?.verdict_status || 'UNAUDITED';
   const isAllowed = ALLOWED_STATUSES.has(status);
@@ -277,7 +282,11 @@ const IssuePanel = () => {
           <Inline space="space.100" alignBlock="center">
             {verdictBadge(status)}
             <Text size="small" weight="semibold">
-              {isAllowed ? 'Allowed into In Progress' : 'Blocked from In Progress'}
+              {isAllowed
+                ? 'Allowed into In Progress'
+                : enforcementMode === 'ADVISORY'
+                  ? 'Advisory Warning (In Progress Allowed)'
+                  : 'Blocked from In Progress'}
             </Text>
           </Inline>
           <LoadingButton
@@ -371,7 +380,7 @@ const IssuePanel = () => {
                   ) : null}
                   {activeCo.order_type === 'PAID_CO' && activeCo.status === 'DRAFT' ? (
                     <Stack space="space.050">
-                      <Inline>
+                      <ButtonGroup>
                         <LoadingButton
                           appearance="primary"
                           isDisabled={!isProjectAdmin}
@@ -380,11 +389,22 @@ const IssuePanel = () => {
                         >
                           Mark Client Approved &amp; Unlock
                         </LoadingButton>
-                      </Inline>
+                        {clientEmailBrief ? (
+                          <Button appearance="default" onClick={() => setEmailModalOpen(true)}>
+                            Client Email Brief
+                          </Button>
+                        ) : null}
+                      </ButtonGroup>
                       {!isProjectAdmin ? (
                         <Text size="small">Project Admin role required to approve &amp; unlock.</Text>
                       ) : null}
                     </Stack>
+                  ) : clientEmailBrief ? (
+                    <Inline>
+                      <Button appearance="subtle" onClick={() => setEmailModalOpen(true)}>
+                        Client Email Brief
+                      </Button>
+                    </Inline>
                   ) : null}
                 </Stack>
               </SectionMessage>
@@ -561,6 +581,46 @@ const IssuePanel = () => {
                 >
                   Apply PM Override &amp; Unlock
                 </LoadingButton>
+              </ModalFooter>
+            </Modal>
+          ) : null}
+        </ModalTransition>
+
+        {/* Client Email Brief Modal */}
+        <ModalTransition>
+          {emailModalOpen && clientEmailBrief ? (
+            <Modal onClose={() => setEmailModalOpen(false)}>
+              <ModalHeader>
+                <ModalTitle>Client Change Order Email Brief</ModalTitle>
+              </ModalHeader>
+              <ModalBody>
+                <Stack space="space.150">
+                  <Text size="small">
+                    Clients rarely log into Confluence. Copy this plain-English summary into Gmail, Slack, or DocuSign to request sign-off.
+                  </Text>
+                  <Stack space="space.050">
+                    <Label labelFor="client-email-subject">Email Subject</Label>
+                    <Textfield
+                      id="client-email-subject"
+                      isReadOnly
+                      value={clientEmailBrief.subject}
+                    />
+                  </Stack>
+                  <Stack space="space.050">
+                    <Label labelFor="client-email-body">Email Body</Label>
+                    <TextArea
+                      id="client-email-body"
+                      isReadOnly
+                      minimumRows={10}
+                      value={clientEmailBrief.body}
+                    />
+                  </Stack>
+                </Stack>
+              </ModalBody>
+              <ModalFooter>
+                <Button appearance="primary" onClick={() => setEmailModalOpen(false)}>
+                  Done
+                </Button>
               </ModalFooter>
             </Modal>
           ) : null}

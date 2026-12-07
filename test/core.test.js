@@ -7,7 +7,8 @@ import {
   sha256Hex,
   formatUsd,
   formatNextCoNumber,
-  parseWrittenNumber
+  parseWrittenNumber,
+  buildClientEmailBrief
 } from '../src/utils/textUtils.js';
 import { buildDemoSowHtml, parseSowHtml } from '../src/services/sowParser.js';
 import {
@@ -382,4 +383,42 @@ test('multilingual CJK SOW parsing, word counting, and Chinese Jira issue scope 
   });
   assert.equal(exclRes.verdictStatus, 'EXCLUSION_HIT');
   assert.equal(exclRes.allowed, false);
+});
+
+test('buildClientEmailBrief produces clean client-ready subject and plain-English body', () => {
+  const brief = buildClientEmailBrief({
+    issueKey: 'MSD-24',
+    co: {
+      co_number: 'MSD-CO-01',
+      issue_key: 'MSD-24',
+      clause_code: 'Q-01',
+      role_name: 'Senior Engineer',
+      estimated_hours: 21,
+      rate_cents: 18000,
+      risk_buffer_pct: 15,
+      total_cents: 434700,
+      confluence_url: 'https://example.atlassian.net/wiki/spaces/SOW/pages/12345'
+    },
+    contract: {
+      confluence_title: 'Acme FinTech Portal — Statement of Work (SOW v1.0)'
+    },
+    audit: {
+      audited_summary: 'Add HubSpot CRM Bi-Directional Webhook Integration',
+      matched_excerpt: 'Agency shall deliver up to two (2) production third-party REST/Webhook API integrations.'
+    }
+  });
+
+  assert.ok(brief);
+  assert.equal(
+    brief.subject,
+    'Change Order #MSD-CO-01: Add HubSpot CRM Bi-Directional Webhook Integration ($4,347)'
+  );
+  assert.ok(brief.body.includes('$4,347'));
+  assert.ok(brief.body.includes('Q-01'));
+  assert.ok(brief.body.includes('https://example.atlassian.net/wiki/spaces/SOW/pages/12345'));
+  assert.ok(brief.body.includes('Reply "Approved"'));
+});
+
+test('buildClientEmailBrief returns null when no Change Order is present', () => {
+  assert.equal(buildClientEmailBrief({ co: null }), null);
 });

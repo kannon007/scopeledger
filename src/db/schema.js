@@ -92,6 +92,13 @@ const MIGRATIONS = [
         updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
       )
     `
+  },
+  {
+    name: 'v005_add_enforcement_mode',
+    query: `
+      ALTER TABLE sow_contracts
+      ADD COLUMN enforcement_mode VARCHAR(16) NOT NULL DEFAULT 'HARD_GATE'
+    `
   }
 ];
 
@@ -169,6 +176,16 @@ export async function upsertContract(c) {
     )
     .execute();
   return getContract(c.projectKey);
+}
+
+export async function updateContractEnforcementMode(projectKey, mode = 'HARD_GATE') {
+  await ensureSchema();
+  const safeMode = String(mode || '').toUpperCase() === 'ADVISORY' ? 'ADVISORY' : 'HARD_GATE';
+  await sql
+    .prepare('UPDATE sow_contracts SET enforcement_mode = ? WHERE UPPER(project_key) = UPPER(?)')
+    .bindParams(safeMode, projectKey)
+    .execute();
+  return getContract(projectKey);
 }
 
 export async function getClausesWithUsage(projectKey) {
