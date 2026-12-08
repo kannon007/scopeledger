@@ -7,7 +7,7 @@
 - **Main Track:** `Apps for Business Teams`
 - **Bonus Track:** `Best Agents - Rovo/Assignable agents`
 - **Forge App ID:** `ari:cloud:ecosystem::app/94c14d5d-7f1c-4911-9d6c-196ae7676362`
-- **Demo Video (2:24):** https://youtu.be/Je7QnKXfIq8
+- **Live Demo Video (1:36):** https://youtu.be/uQhDXXt-UhU
 - **GitHub:** https://github.com/kannon007/scopeledger
 - **MCP Skill:** https://github.com/kannon007/scopeledger/blob/main/SKILL.md
 
